@@ -8,23 +8,31 @@
 
 [Install](#install) · [Keyboard tour](#a-keyboard-tour) · [Gallery](#more-of-the-app) · [Build from source](#build-and-run) · [API guide](unofficial-api/README.md) · [Release notes](https://github.com/Animus-exe/Zitter/releases/latest)
 
-**Experimental software.** Try the offline demo first. Signed-in access is Mac-only and carries a [risk of account suspension](#account-access-and-privacy).
+**A native X desktop experience.** Zitter is built for your signed-in X account. The current signed-in experience runs on macOS. Windows and Linux have a public reader while native account access is in development.
 
-[![Zitter’s dark timeline with an alpine sunset, smart feeds and recent bookmarks](docs/dark.png)](docs/dark.png)
+### Signed in and reading X
 
-*The demo uses fictional accounts. [See the light theme](docs/home.png) or [explore the artwork](docs/artwork.md).*
+[![Zitter open to a live X conversation, signed in on macOS](docs/live-post.jpg)](docs/live-post.jpg)
+
+*Signed in on macOS, reading a public conversation in Zitter. X accounts and posts in these screenshots belong to their owners.*
+
+[![A signed-in X Home timeline in Zitter](docs/live-home.jpg)](docs/live-home.jpg)
+
+[![Signed-in X conversation in Zitter focus mode](docs/live-focus.jpg)](docs/live-focus.jpg) [![Zitter command palette on a signed-in X conversation](docs/live-commands.jpg)](docs/live-commands.jpg)
+
+[See the offline demo gallery](#offline-demo-and-gallery) for fictional accounts.
 
 ## Install
 
-**Zitter 0.30.3** brings one-click replies to both Mac editors. With reply access enabled, pressing **Reply** submits immediately. Check the post and your text before you press it. [Read about drafts and replies](docs/connecting-x.md#publish-a-text-post-or-reply).
+**Zitter 0.30.3 · macOS build 76.** Open your live X timeline, follow a conversation, browse a profile and return to the post you were reading. Replies can be sent from either Mac editor with one click when you enable reply access. Check the original post and your text before pressing **Reply**. [Read about drafts and replies](docs/connecting-x.md#publish-a-text-post-or-reply).
 
 | Platform | Get started | What’s available |
 | --- | --- | --- |
-| **macOS 11+** · Apple silicon | Unzip and move `Zitter.app` to Applications. Build 76 has an ad hoc signature and lacks Apple notarization. macOS may block it. | Offline demo, public reader, experimental signed-in Home, profiles, conversations, video, alerts and opt-in actions. |
+| **macOS 11+** · Apple silicon | Unzip and move `Zitter.app` to Applications. Build 76 has an ad hoc signature and lacks Apple notarization. macOS may block it. | Signed-in Home, profiles, conversations, video, alerts and independently granted account actions. Public reader and offline demo also included. |
 | **Windows** · x64 | Extract the ZIP and run `Zitter.exe`. The executable is unsigned. | Offline demo, public reader and local tools. |
 | **Linux** · x64 or ARM64 | Extract the archive, open the extracted folder and run `./zitter`. Use a graphical desktop with OpenGL and X11 or Wayland. | Offline demo, public reader and local tools. |
 
-On Mac, choose **Not now** and then **Explore the offline demo**. On Windows and Linux, a fresh install opens the demo. Try **Live feeds** to read public posts.
+On Mac, connect an account to use the signed-in experience. On Windows and Linux, use **Live feeds** to read public posts. Choose **Explore the offline demo** to try the interface with fictional content.
 
 [SHA-256 checksums](https://github.com/Animus-exe/Zitter/releases/latest/download/SHA256SUMS) · [Offline documentation](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-docs.zip) · [All releases](https://github.com/Animus-exe/Zitter/releases)
 
@@ -60,6 +68,12 @@ Use **Ctrl** in place of **⌘** on Windows and Linux. Account features require 
 
 </details>
 
+## Offline demo and gallery
+
+The offline demo is a way to explore Zitter without an account. It is separate from the signed-in Mac experience shown above. Its accounts and posts are fictional.
+
+[![Fictional sample timeline in the light theme](docs/home.png)](docs/home.png) [![Fictional sample timeline in the dark theme](docs/dark.png)](docs/dark.png)
+
 ## More of the app
 
 | Conversations | Notifications |
@@ -79,6 +93,25 @@ Use **Ctrl** in place of **⌘** on Windows and Linux. Account features require 
 - **You choose each permission.** Website scripting and account actions start off. Review the [first-launch screen](docs/access.png) or change your choices later under **Settings → Access to X**.
 - **WebKit manages sign-in.** Use the provider’s own form. Opening an inbox can mark items as read. PIN-protected chats stay locked.
 - **Private sessions can leave local files.** Drafts, bookmarks and settings may remain unencrypted on disk after you sign out. Read [what Zitter stores](docs/connecting-x.md#storage-and-privacy) before using a shared computer.
+
+## How Zitter compares with Discord on Mac
+
+Zitter’s **6.85 MiB download** unpacked to about **1/38 the size** of the official Discord app. In separate one-minute samples, Zitter used less CPU and more memory.
+
+| Mac app | App bundle | Average CPU (% of one core) | Median memory |
+| --- | ---: | ---: | ---: |
+| **Zitter · build 74** | **13.67 MiB** | **0.43%** | **992 MiB** |
+| Discord · 0.0.427 | 515.20 MiB | 0.75% | 931 MiB |
+
+These are the build 74 measurements on an M5 Mac, kept as a reproducible reference. They are not measurements of the newer build 76 binary. The apps had different workloads, so the comparison describes those two one-minute samples only. Discord bundles Electron. Zitter uses macOS WebKit. [Repeat the measurement](docs/engineering.md#repeat-the-idle-measurement).
+
+## A note to X
+
+I built Zitter because X makes it possible to share something you’re working on and hear directly from the people you hope to work with. That same openness helps technology improve. Someone posts a benchmark, another person points out a flaw, and a developer can fix it where everyone can see.
+
+Zitter is my take on an X desktop app. Follow a project in a smart feed, hide the sidebars to read a long discussion and open a profile without losing your place. I’d love to work with the X team on an official desktop client. If you’re on the X team, [let’s talk](https://x.com/itsvurzum). I’m also open to using the official X API.
+
+— [@itsvurzum](https://x.com/itsvurzum)
 
 ## Under the hood
 

@@ -26,6 +26,8 @@ FILES = (
     "docs/brand/z.svg", "docs/brand/wordmark.svg",
     "docs/brand/macos.svg", "docs/brand/windows.svg",
     "docs/brand/linux-x64.svg", "docs/brand/linux-arm64.svg",
+    "docs/live-post.jpg", "docs/live-home.jpg", "docs/live-focus.jpg",
+    "docs/live-commands.jpg",
     "unofficial-api/docs/public-reads.md", "unofficial-api/docs/snapshots.md",
     "unofficial-api/docs/account-integration.md", "unofficial-api/docs/publishing.md",
     "scripts/guide/package.json", "scripts/guide/package-lock.json",
