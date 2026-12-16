@@ -98,10 +98,11 @@ The offline demo is a way to explore Zitter without an account. It is separate f
 
 Zitter’s **6.85 MiB download** unpacked to about **1/38 the size** of the official Discord app. In separate one-minute samples, Zitter used less CPU and more memory.
 
-| Mac app | App bundle | Average CPU (% of one core) | Median memory |
-| --- | ---: | ---: | ---: |
-| **Zitter · build 74** | **13.67 MiB** | **0.43%** | **992 MiB** |
-| Discord · 0.0.427 | 515.20 MiB | 0.75% | 931 MiB |
+| Metric | Zitter | Official Discord |
+| --- | ---: | ---: |
+| Installed size | **13.67 MiB** | 515.20 MiB |
+| Average CPU | **0.43%** | 0.75% |
+| Memory | 992 MiB | **931 MiB** |
 
 These are the build 74 measurements on an M5 Mac, kept as a reproducible reference. They are not measurements of the newer build 76 binary. The apps had different workloads, so the comparison describes those two one-minute samples only. Discord bundles Electron. Zitter uses macOS WebKit. [Repeat the measurement](docs/engineering.md#repeat-the-idle-measurement).
 
@@ -144,14 +145,16 @@ For tests, local WebKit fixtures and source exports, see [Contributing](CONTRIBU
 
 ## Roadmap
 
-- Explore official X API access and expand Windows and Linux support.
-- Reduce memory use during long sessions with video and nested threads.
-- Add sidebar and text controls, a GIF picker and native alerts on more platforms.
-- Explore Communities, Creator Studio and calls. [Grok remains locked](docs/connecting-x.md#ask-grok) while work on prompt review and conversation handling continues.
-
-## Before a public release
-
-The signed-in integration is experimental. Before distributing it as a production client, confirm the intended use with X, replace website scripting with supported API calls and review the [Developer Agreement](https://docs.x.com/developer-terms/agreement) and [Developer Policy](https://docs.x.com/developer-terms/policy). For an approved native app, use [OAuth 2.0 with PKCE](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code) and keep unsupported actions disabled.
+- **Official X API desktop integration.** Add an approved OAuth 2.0 with PKCE sign-in, connect the existing publisher to the desktop UI and retire website-scripting actions wherever the supported API can handle them.
+- **Windows and Linux account access.** Bring the signed-in Home timeline, profiles, conversations and account actions to the platforms that currently offer the public reader.
+- **Lower memory use.** Keep reducing memory during long sessions with video, nested threads and multiple open views.
+- **More personalisation.** Add text size and spacing controls, configurable sidebar panels and a choice of feed at launch.
+- **X Communities.** Browse communities, read their timelines and join conversations from Zitter.
+- **GIF creation and sharing.** Build on the existing GIF playback and autoplay work with a picker for posts and replies.
+- **Desktop notifications on more platforms.** Extend the existing macOS alerts to Windows and Linux.
+- **Grok bot and Grok app integration.** Let people ask Grok about a post or resume a Grok conversation in Zitter. [Grok remains locked](docs/connecting-x.md#ask-grok) while prompt review and conversation handling are still being designed.
+- **X audio and video calls.** Make and answer calls from Messages with native microphone and camera controls.
+- **X Creator Studio.** Manage drafts, schedule posts and review performance for published posts.
 
 ## Credits
 
