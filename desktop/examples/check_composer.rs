@@ -471,7 +471,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     "#;
 
     type Tests = VecDeque<(String, &'static str)>;
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Kind {
         Post,
         Reply,
@@ -593,6 +593,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     struct LocalPage {
+        kind: Kind,
         web: webkit::Surface,
         checks: Tests,
         waiting: Option<&'static str>,
@@ -627,22 +628,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     struct Guard {
         pages: Vec<LocalPage>,
         result: Rc<OnceCell<Result<(), String>>>,
-        started: Instant,
+        page_started: Instant,
     }
     impl eframe::App for Guard {
         fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-            let outcome = if self.started.elapsed() > Duration::from_secs(10) {
-                Err("Composer fixture timed out.".into())
-            } else if let Some(page) = self.pages.last_mut() {
-                match page.poll() {
-                    Ok(done) => {
-                        if done {
-                            self.pages.pop();
+            // Pages are polled in sequence. A slow WebKit startup on a CI runner
+            // should not consume the time allowed for the remaining cases.
+            let outcome = if let Some(page) = self.pages.last_mut() {
+                if self.page_started.elapsed() > Duration::from_secs(30) {
+                    Err(format!("Composer fixture timed out for {:?}.", page.kind))
+                } else {
+                    match page.poll() {
+                        Ok(done) => {
+                            if done {
+                                self.pages.pop();
+                                self.page_started = Instant::now();
+                            }
+                            ctx.request_repaint_after(Duration::from_millis(40));
+                            return;
                         }
-                        ctx.request_repaint_after(Duration::from_millis(40));
-                        return;
+                        Err(error) => Err(error),
                     }
-                    Err(error) => Err(error),
                 }
             } else {
                 Ok(())
@@ -683,6 +689,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 web.stage();
                 web.load_fixture(FIXTURE);
                 pages.push(LocalPage {
+                    kind,
                     web,
                     checks: steps(kind)?,
                     waiting: None,
@@ -692,7 +699,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Box::new(Guard {
                 pages,
                 result: output,
-                started: Instant::now(),
+                page_started: Instant::now(),
             }))
         }),
     )?;

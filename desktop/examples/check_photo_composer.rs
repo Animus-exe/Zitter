@@ -291,22 +291,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     struct Check {
         pages: Vec<Page>,
         result: Rc<OnceCell<Result<(), String>>>,
-        started: Instant,
+        page_started: Instant,
     }
     impl eframe::App for Check {
         fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-            let outcome = if self.started.elapsed() > Duration::from_secs(12) {
-                Err("Photo composer fixture timed out.".into())
-            } else if let Some(page) = self.pages.last_mut() {
-                match page.poll() {
-                    Ok(done) => {
-                        if done {
-                            self.pages.pop();
+            // Pages are polled in sequence. A slow WebKit startup on a CI runner
+            // should not consume the time allowed for the remaining cases.
+            let outcome = if let Some(page) = self.pages.last_mut() {
+                if self.page_started.elapsed() > Duration::from_secs(30) {
+                    Err(format!(
+                        "Photo composer fixture timed out for {}.",
+                        page.name
+                    ))
+                } else {
+                    match page.poll() {
+                        Ok(done) => {
+                            if done {
+                                self.pages.pop();
+                                self.page_started = Instant::now();
+                            }
+                            ctx.request_repaint_after(Duration::from_millis(30));
+                            return;
                         }
-                        ctx.request_repaint_after(Duration::from_millis(30));
-                        return;
+                        Err(error) => Err(error),
                     }
-                    Err(error) => Err(error),
                 }
             } else {
                 Ok(())
@@ -362,7 +370,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Box::new(Check {
                 pages,
                 result: output,
-                started: Instant::now(),
+                page_started: Instant::now(),
             }))
         }),
     )?;
