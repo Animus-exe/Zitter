@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 272" width="1200" height="272" role="img" aria-labelledby="title desc">
+  <title id="title">Zitter</title>
+  <desc id="desc">A native Rust desktop client for X.</desc>
+  <defs>
+    <linearGradient id="wire" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="480" y2="210">
+      <stop stop-color="#fff" stop-opacity=".06"/>
+      <stop offset=".47" stop-color="#fff" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".14"/>
+    </linearGradient>
+    <path id="plane" d="M60 0H480L148 342H463L415 391H0L331 49H11Z"/>
+    <g id="fin">
+      <use xlink:href="#plane" opacity=".25"/>
+      <use xlink:href="#plane" y="10" opacity=".36"/>
+      <use xlink:href="#plane" y="20" opacity=".45"/>
+      <use xlink:href="#plane" y="30" opacity=".53"/>
+      <use xlink:href="#plane" y="40" opacity=".58"/>
+      <use xlink:href="#plane" y="50" opacity=".66"/>
+      <use xlink:href="#plane" y="60" opacity=".75"/>
+      <use xlink:href="#plane" y="70" opacity=".84"/>
+      <use xlink:href="#plane" y="80" opacity=".92"/>
+      <use xlink:href="#plane" y="90"/>
+    </g>
+    <path id="t" d="M0 29H12V9H31V29H49V45H31V78Q31 87 41 87L49 86V102Q44 104 36 104Q12 104 12 80V45H0Z"/>
+  </defs>
+  <rect width="1200" height="272" rx="18" fill="#030303"/>
+  <g transform="matrix(1.14 -.19 .27 .55 567 7)" fill="none" stroke="url(#wire)" stroke-width="1.6">
+    <use xlink:href="#fin" y="85" opacity=".31"/>
+    <use xlink:href="#fin" y="30" opacity=".55"/>
+    <use xlink:href="#fin" y="-26"/>
+    <use xlink:href="#plane" y="-36" stroke="#fff" stroke-width="2.6"/>
+  </g>
+  <g fill="#fff" transform="translate(67 52)">
+    <path transform="scale(1.39) translate(-16 -22)" fill-rule="evenodd" d="M27 24H104L43 87H101L92 96H16L77 33H18ZM86 33H92L40 87H34Z"/>
+    <path d="M135 29H154V103H135Z"/>
+    <circle cx="144.5" cy="10" r="11"/>
+    <use xlink:href="#t" x="165"/>
+    <use xlink:href="#t" x="221"/>
+    <path fill-rule="evenodd" d="M349 71H297Q299 89 317 89Q328 89 334 80L348 88Q339 105 316 105C292 105 277 90 277 66S292 27 314 27C337 27 349 43 349 66ZM297 58H330Q328 42 314 42Q300 42 297 58Z"/>
+    <path d="M361 29H380V41Q387 25 408 28V48C391 45 381 52 381 69V103H361Z"/>
+  </g>
+  <text x="68" y="211" font-size="29" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" fill="#c4c4c4" letter-spacing="-.55">A native Rust desktop client for X</text>
+</svg>

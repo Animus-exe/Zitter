@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="60" viewBox="0 0 192 60" role="img" aria-labelledby="title">
+  <title id="title">Download Zitter for Windows · x64 · ZIP</title>
+  <rect x=".5" y=".5" width="191" height="59" rx="12" fill="#101014" stroke="#42424b"/>
+  <circle cx="30" cy="30" r="17" fill="#aac9ff"/>
+  <path d="M30 21v13m-5-5 5 5 5-5m-12 6v3h14v-3" fill="none" stroke="#17151e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="Helvetica Neue,Arial,sans-serif">
+    <text x="59" y="27" fill="#fff" font-size="17" font-weight="700">Windows</text>
+    <text x="59" y="44" fill="#aac9ff" font-size="12">x64 · ZIP</text>
+  </g>
+</svg>

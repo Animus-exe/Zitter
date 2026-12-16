@@ -1,0 +1,9 @@
+[workspace]
+members = ["desktop", "unofficial-api"]
+default-members = ["desktop", "unofficial-api"]
+resolver = "2"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 1
