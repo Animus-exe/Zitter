@@ -96,15 +96,31 @@ The offline demo is a way to explore Zitter without an account. It is separate f
 
 ## How Zitter compares with Discord on Mac
 
-Zitter’s **6.85 MiB download** unpacked to about **1/38 the size** of the official Discord app. In separate one-minute samples, Zitter used less CPU and more memory.
+Zitter’s app bundle was about **1/38 the size** of the official Discord app. Memory use was effectively tied. Zitter’s median was 0.8 MiB lower, a smaller gap than the variation between runs.
 
-| Metric | Zitter | Official Discord |
+| Metric | Zitter 0.30.4 · build 79 | Official Discord 0.0.428 |
 | --- | ---: | ---: |
-| Installed size | **13.67 MiB** | 515.20 MiB |
-| Average CPU | **0.43%** | 0.75% |
-| Memory | 992 MiB | **931 MiB** |
+| Installed app size | **13.65 MiB** | 515.24 MiB |
+| Median memory | 646.1 MiB | 646.9 MiB |
+| Highest memory sample | 833.9 MiB | 1,048.0 MiB |
+| Average CPU (% of one core) | 1.52% | 6.01% |
 
-These are the build 74 measurements on an M5 Mac, kept as a reproducible reference. They are not measurements of the newer build 76 binary. The apps had different workloads, so the comparison describes those two one-minute samples only. Discord bundles Electron. Zitter uses macOS WebKit. [Repeat the measurement](docs/engineering.md#repeat-the-idle-measurement).
+I tested a local build of Zitter on an M5 Mac with 16 GB of memory running macOS 27.0.1. Build 79 was **6.85 MiB** zipped. The [installation instructions](#install) cover build 76. Installed size counts the files in each running app bundle. Discord bundles Electron. Zitter uses the Mac’s copy of WebKit.
+
+I opened posts, played a video and loaded two more pages on my signed-in timeline. Then I left Zitter on Home and Discord in the background. I sampled both apps together once a second for three one-minute runs, including Zitter’s four WebKit helpers and Discord’s six helpers.
+
+<details>
+<summary>See all three runs</summary>
+
+| Run | Zitter median memory | Discord median memory | Zitter CPU | Discord CPU |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 646.4 MiB | 632.5 MiB | 2.315% | 3.897% |
+| 2 | 645.2 MiB | 662.3 MiB | 1.965% | 12.753% |
+| 3 | 646.1 MiB | 646.9 MiB | 0.266% | 1.382% |
+
+The summary uses the median of the three memory medians, the highest sample across all runs, and total CPU time divided by elapsed time. Discord’s second run raised its CPU average. Both apps were left untouched during sampling. Active browsing, playback and background work can change the results. [How memory and CPU are measured](docs/engineering.md#repeat-the-idle-measurement).
+
+</details>
 
 ## A note to X
 
