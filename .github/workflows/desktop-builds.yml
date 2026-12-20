@@ -1,0 +1,79 @@
+name: Desktop release builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            package: Zitter-Windows-x64
+            host: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            package: Zitter-Linux-x64
+            host: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            package: Zitter-Linux-arm64
+            host: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag }}
+      PACKAGE: ${{ matrix.package }}
+      HOST: ${{ matrix.host }}
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Validate release tag
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libssl-dev
+      - name: Check compiler and package version
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustc -vV | grep -Fx "host: $HOST"
+          python -c 'import json,os,subprocess; packages=json.loads(subprocess.check_output(["cargo","metadata","--no-deps","--locked","--format-version","1"]))["packages"]; assert next(p["version"] for p in packages if p["name"]=="zitter")==os.environ["TAG"][1:]'
+          git rev-parse HEAD
+      - name: Build release executable
+        run: cargo build --release --locked --package zitter --bin zitter
+      - name: Package executable and licenses
+        run: |
+          mkdir "$PACKAGE" release
+          cp LICENSE "$PACKAGE/LICENSE.txt"
+          cp desktop/assets/*-LICENSE.txt "$PACKAGE/"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp target/release/zitter.exe "$PACKAGE/Zitter.exe"
+            python -c 'import os,shutil; name=os.environ["PACKAGE"]; shutil.make_archive("release/"+name,"zip",name)'
+          else
+            install -m755 target/release/zitter "$PACKAGE/zitter"
+            ldd "$PACKAGE/zitter" > dependencies.txt
+            if grep 'not found' dependencies.txt; then exit 1; fi
+            tar --owner=0 --group=0 --numeric-owner -czf "release/$PACKAGE.tar.gz" "$PACKAGE"
+          fi
+          sha256sum release/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.package }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7

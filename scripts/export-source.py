@@ -18,7 +18,7 @@ CRATES = ("desktop", "unofficial-api")
 FILES = (
     "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", ".gitignore",
     "CONTRIBUTING.md", "unofficial-api/README.md",
-    ".github/workflows/ci.yml", "scripts/export-source.py",
+    ".github/workflows/ci.yml", ".github/workflows/desktop-builds.yml", "scripts/export-source.py",
     "scripts/package-mac.sh", "scripts/Info.plist", "scripts/measure-mac.py",
     "docs/artwork.md", "docs/connecting-x.md", "docs/access.png", "docs/home.png", "docs/dark.png",
     "docs/analytics.png", "docs/prompt.png", "docs/post.png", "docs/notifications.png", "docs/profile.png",
