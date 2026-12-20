@@ -4,7 +4,7 @@
 
 **Follow a conversation without losing your place.** Open a reply, visit the author’s profile, then press <kbd>Esc</kbd> to land back on the post you were reading. New posts wait until you’re ready for them.
 
-[![Download for macOS · Apple silicon](https://img.shields.io/badge/macOS-Apple_silicon-ffb49d?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-macOS-arm64.zip) [![Download for Windows · x64](https://img.shields.io/badge/Windows-x64-0078d4?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/download/v0.30.3/Zitter-Windows-x64.zip) [![Download for Linux · x64](https://img.shields.io/badge/Linux-x64-f3b319?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/download/v0.30.3/Zitter-Linux-x64.tar.gz) [![Download for Linux · ARM64](https://img.shields.io/badge/Linux-ARM64-f3b319?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/download/v0.30.3/Zitter-Linux-arm64.tar.gz)
+[![Download for macOS · Apple silicon](https://img.shields.io/badge/macOS-Apple_silicon-ffb49d?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-macOS-arm64.zip) [![Download for Windows · x64](https://img.shields.io/badge/Windows-x64-0078d4?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-Windows-x64.zip) [![Download for Linux · x64](https://img.shields.io/badge/Linux-x64-f3b319?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-Linux-x64.tar.gz) [![Download for Linux · ARM64](https://img.shields.io/badge/Linux-ARM64-f3b319?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-Linux-arm64.tar.gz)
 
 [Install](#install) · [Keyboard tour](#a-keyboard-tour) · [Gallery](#more-of-the-app) · [Build from source](#build-and-run) · [API guide](unofficial-api/README.md) · [Release notes](https://github.com/Animus-exe/Zitter/releases/latest)
 
@@ -12,7 +12,7 @@
 
 [![Zitter’s dark Home timeline with fictional posts](docs/dark.png)](docs/dark.png)
 
-## What’s new in 0.30.4
+## What’s new on Mac in 0.30.4
 
 **Keep reading while new posts arrive.** On Mac, turn on **Settings → Check for new posts on Home**. When new posts are waiting, the **Z** pulses and **Show posts** stays within reach as you scroll. Select it when you’re ready to catch up. Your draft stays put.
 
@@ -25,7 +25,7 @@
 
 ## Install
 
-**macOS 0.30.4 · build 100** is available for Apple silicon. The Windows and Linux buttons above download the **0.30.3** public reader. [Previous release and checksums](https://github.com/Animus-exe/Zitter/releases/tag/v0.30.3).
+**Zitter 0.30.4** is available for macOS on Apple silicon, Windows x64 and Linux on x64 or ARM64. Choose the download for your platform above. [Verify the download](https://github.com/Animus-exe/Zitter/releases/download/v0.30.4/SHA256SUMS) before opening it.
 
 | Platform | Get started | What’s available |
 | --- | --- | --- |
