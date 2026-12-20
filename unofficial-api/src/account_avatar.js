@@ -85,3 +85,25 @@ const accountAvatar = () => {
   }
   return null;
 };
+
+// Decorative portraits can be excluded from the accessibility tree while
+// still being painted. Bind them to a separately verified author, never
+// use a portrait to establish account or post identity.
+const bylinePortrait = (root, expected, own, homePost = false) => {
+  const key = expected.toLowerCase();
+  const found = new Set();
+  for (const img of root.querySelectorAll('img[src^="https://pbs.twimg.com/profile_images/"]')) {
+    const a = img.closest('a[href]');
+    const badge = img.closest('[data-testid^="UserAvatar-Container-"]');
+    if (img.closest('[hidden],[inert],[role="menu"],[role="tooltip"],[data-testid="tweetText"],[data-testid="socialContext"]') ||
+        a && (a.origin !== location.origin || a.username || a.password ||
+          a.pathname.replace(/\/$/,'').toLowerCase() !== '/' + key) ||
+        badge && badge.dataset.testid.toLowerCase() !== 'useravatar-container-' + key) continue;
+    const anchor = a || badge;
+    const bound = anchor && root.contains(anchor) && own(anchor);
+    if (!own(img) && !bound) continue;
+    const src = image(img, 'profile_images', bound, homePost && bound ? root : null);
+    if (src) found.add(src);
+  }
+  return found.size === 1 ? found.values().next().value : null;
+};

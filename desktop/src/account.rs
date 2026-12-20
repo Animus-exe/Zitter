@@ -175,6 +175,74 @@ pub(super) fn fill_descriptions(stored: &mut Post, incoming: &Post) -> bool {
     changed
 }
 
+// Use only the current, owner-checked feed. A handle with conflicting
+// portraits or account IDs is ambiguous. Never guess from a display name.
+fn reconcile_portraits(posts: &mut [Post]) {
+    if !posts.iter().any(|p| {
+        p.author.avatar.is_none() || p.quote.as_ref().is_some_and(|q| q.author.avatar.is_none())
+    }) {
+        return;
+    }
+    let mut portraits = std::collections::HashMap::new();
+    for author in posts
+        .iter()
+        .flat_map(|p| std::iter::once(&p.author).chain(p.quote.as_ref().map(|q| &q.author)))
+    {
+        if author.handle.is_empty() {
+            continue;
+        }
+        let (id, photo, conflict) = portraits
+            .entry(author.handle.to_ascii_lowercase())
+            .or_insert_with(|| (String::new(), None, false));
+        if !author.id.is_empty() {
+            if !id.is_empty() && *id != author.id {
+                *conflict = true;
+            }
+            id.clone_from(&author.id);
+        }
+        if let Some(url) = &author.avatar {
+            if photo.as_ref().is_some_and(|old| old != url) {
+                *conflict = true;
+            }
+            photo.clone_from(&author.avatar);
+        }
+    }
+    for author in posts
+        .iter_mut()
+        .flat_map(|p| std::iter::once(&mut p.author).chain(p.quote.as_mut().map(|q| &mut q.author)))
+    {
+        if author.avatar.is_none()
+            && let Some((_, Some(url), false)) = portraits.get(&author.handle.to_ascii_lowercase())
+        {
+            author.avatar = Some(url.clone());
+        }
+    }
+}
+
+// A repeated post can supply a portrait that was clipped off the first
+// viewport. Do not import its text or action state during a paging probe.
+pub(super) fn fill_portraits(stored: &mut Post, incoming: &Post) -> bool {
+    if !conversation::same_post(stored, incoming) {
+        return false;
+    }
+    let mut changed = false;
+    if stored.author.avatar.is_none() && incoming.author.avatar.is_some() {
+        stored.author.avatar.clone_from(&incoming.author.avatar);
+        changed = true;
+    }
+    if let (Some(a), Some(b)) = (&mut stored.quote, &incoming.quote)
+        && a.id == b.id
+        && a.author.handle.eq_ignore_ascii_case(&b.author.handle)
+        && (a.author.id.is_empty() || b.author.id.is_empty() || a.author.id == b.author.id)
+        && a.author.avatar.is_none()
+        && b.author.avatar.is_some()
+    {
+        a.author.avatar.clone_from(&b.author.avatar);
+        changed = true;
+    }
+    changed
+}
+
 // A partially visible post may have its text on the first screen and its images on
 // the next. Preserve earlier media and the order in which X displayed the post.
 pub(super) fn merge_post(stored: &mut Post, incoming: &Post, like_known: bool, repost_known: bool) {
@@ -212,9 +280,7 @@ pub(super) fn merge_post(stored: &mut Post, incoming: &Post, like_known: bool, r
         stored.links.clone_from(&incoming.links);
         stored.truncated = incoming.truncated;
     }
-    if stored.author.avatar.is_none() {
-        stored.author.avatar.clone_from(&incoming.author.avatar);
-    }
+    fill_portraits(stored, incoming);
     if let Some(clip) = &incoming.video
         && (stored.video.is_none() || clip.poster.is_some())
     {
@@ -703,14 +769,16 @@ impl App {
         #[cfg(target_os = "macos")]
         let missing_follow = if !append
             && matches!(pane, Pane::Author { .. } | Pane::ProfileTab { .. })
-            && let Some(header) = &profile
-            && !header
-                .author
-                .handle
-                .eq_ignore_ascii_case(&self.account.handle)
+            && !target.eq_ignore_ascii_case(&self.account.handle)
         {
-            self.check_profile_follow(header);
-            header.follow.is_none()
+            // Posts may paint before the entire profile header. Share the
+            // same delayed read even if every post already has an avatar.
+            if let Some(header) = &profile {
+                self.check_profile_follow(header);
+            }
+            profile
+                .as_ref()
+                .is_none_or(|header| header.follow.is_none())
         } else {
             false
         };
@@ -749,7 +817,9 @@ impl App {
         #[cfg(target_os = "macos")]
         let missing_pictures = path == "/home" && self.account.avatar.is_none()
             || page.posts.iter().any(|p| {
-                p.author.avatar.is_none() || p.link_card.as_ref().is_some_and(|c| c.image.is_none())
+                p.author.avatar.is_none()
+                    || p.quote.as_ref().is_some_and(|q| q.author.avatar.is_none())
+                    || p.link_card.as_ref().is_some_and(|c| c.image.is_none())
             });
         #[cfg(target_os = "macos")]
         let inspect_reply = matches!(pane, Pane::Thread { append: false, .. })
@@ -801,6 +871,19 @@ impl App {
                     // partially rendered first page must not discard older posts.
                     let old = std::mem::take(&mut self.posts);
                     self.set_page(page, false);
+                    if self.check_session {
+                        let unseen = self
+                            .posts
+                            .iter()
+                            .take(2)
+                            .take_while(|p| !old.iter().any(|q| p.id == q.id))
+                            .count();
+                        self.checkpoint(match unseen {
+                            0 => "Native Home kept a known first post",
+                            1 => "Verified a previously unseen first post in native Home",
+                            _ => "Verified multiple previously unseen posts at the top of native Home",
+                        });
+                    }
                     self.set_page(
                         Page {
                             posts: old,
@@ -812,6 +895,7 @@ impl App {
                 } else {
                     self.set_page(page, append);
                 }
+                reconcile_portraits(&mut self.posts);
                 if switched_tab {
                     self.cache.remove(&Source::Home);
                     self.query.clear();
@@ -1528,6 +1612,59 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_portrait_can_only_borrow_an_unambiguous_feed_match() {
+        let mut original = snapshot("/home", "reader", "123", false).posts.remove(0);
+        original.author.id = "42".into();
+        let mut other = original.clone();
+        other.id = "456".into();
+        other.author.handle.make_ascii_uppercase();
+        other.author.avatar = Some("known".into());
+        let mut rows = vec![original.clone(), other.clone()];
+        reconcile_portraits(&mut rows);
+        assert_eq!(rows[0].author.avatar.as_deref(), Some("known"));
+        rows[0] = original;
+        rows[1].author.id = "43".into();
+        reconcile_portraits(&mut rows);
+        assert!(rows[0].author.avatar.is_none());
+        rows[1].author.id.clear();
+        other.author.avatar = Some("conflicting".into());
+        rows.push(other);
+        reconcile_portraits(&mut rows);
+        assert!(rows[0].author.avatar.is_none());
+    }
+
+    #[test]
+    fn overlapping_rows_fill_only_same_author_and_quote_portraits() {
+        let mut post = snapshot("/home", "reader", "123", false).posts.remove(0);
+        post.quote = Some(Box::new(zitter_api::QuotedPost {
+            author: Author {
+                handle: "quoted".into(),
+                id: "2".into(),
+                ..post.author.clone()
+            },
+            id: "44".into(),
+            text: "Original".into(),
+            photo: None,
+        }));
+        let mut fresh = post.clone();
+        fresh.author.avatar = Some("first".into());
+        fresh.text = "Different".into();
+        fresh.quote.as_mut().unwrap().author.avatar = Some("second".into());
+        fresh.author.handle = "other".into();
+        assert!(!fill_portraits(&mut post, &fresh));
+        fresh.author.handle = "WRITER".into();
+        fresh.quote.as_mut().unwrap().author.id = "3".into();
+        assert!(fill_portraits(&mut post, &fresh));
+        assert!(post.quote.as_ref().unwrap().author.avatar.is_none());
+        fresh.quote.as_mut().unwrap().author.id = "2".into();
+        fresh.author.avatar = Some("replacement".into());
+        assert!(fill_portraits(&mut post, &fresh));
+        assert_eq!(post.author.avatar.as_deref(), Some("first"));
+        assert_eq!(post.quote.unwrap().author.avatar.as_deref(), Some("second"));
+        assert_ne!(post.text, fresh.text);
+    }
+
+    #[test]
     fn a_partial_gallery_can_gain_descriptions_without_relabeling_photos() {
         let mut stored = snapshot("/home", "reader", "123", false).posts.remove(0);
         stored.photos = vec!["first".into(), "second".into()];
@@ -1833,6 +1970,31 @@ mod tests {
         app.back();
         assert_eq!(app.view, View::Timeline);
         assert!(app.x.pane.is_none() && app.browser_requests.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn posts_before_the_author_header_schedule_one_read_even_with_complete_images() {
+        let mut app = signed_in();
+        app.login.grant_for_test(false);
+        let pane = |append| Pane::Author {
+            handle: "writer".into(),
+            append,
+        };
+        let page = |id| {
+            let mut page = snapshot("/writer", "reader", id, false);
+            page.posts[0].author.avatar =
+                Some("https://pbs.twimg.com/profile_images/123/writer.jpg".into());
+            page
+        };
+        app.open_account(pane(false), Ok("https://x.com/writer".into()));
+        app.receive_account(page("45")).unwrap();
+        assert!(app.x.author_profile.is_none() && app.x.pictures.is_some());
+        assert_eq!(app.posts[0].id, "45");
+
+        app.import_page(pane(true), page("44"), false).unwrap();
+        assert!(app.x.pictures.is_none());
+        assert!(app.follow_action.is_none() && app.browser_requests.is_empty());
     }
 
     #[test]

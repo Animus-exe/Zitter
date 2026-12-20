@@ -81,7 +81,7 @@ fn fill_card(post: &mut Post, from: &Post) -> bool {
 }
 
 impl App {
-    pub(super) fn schedule_pictures(&mut self, path: String, missing: bool) {
+    pub(crate) fn schedule_pictures(&mut self, path: String, missing: bool) {
         self.x.pictures = None;
         if !self.thread_session() || self.desk != Desk::Feed {
             return;
@@ -307,6 +307,7 @@ impl App {
         let mut attachments = false;
         for row in page.posts.iter().filter(|p| {
             p.author.avatar.is_some()
+                || p.quote.as_ref().is_some_and(|q| q.author.avatar.is_some())
                 || p.link_card.is_some()
                 || p.photo_descriptions.iter().any(Option::is_some)
                 || batch && (p.video.is_some() || !p.photos.is_empty())
@@ -316,7 +317,7 @@ impl App {
                 .iter_mut()
                 .find(|p| conversation::same_post(p, row))
             {
-                changed |= copy_image(&mut post.author, &row.author);
+                changed |= fill_portraits(post, row);
                 if batch
                     && post.text == row.text
                     && post.quote.is_none()

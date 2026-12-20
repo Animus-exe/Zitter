@@ -124,6 +124,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
           if (readUndo() !== 'prompt' || calls !== 2) return 'confirmation required';
           if (confirmUndo() !== 'pressed' || readUndo() !== 'matched') return 'confirmation';
           if (confirmUndo() === 'pressed' || calls !== 3 || stray) return 'duplicate';
+
+          // A profile without testing attributes places its actions after
+          // the handle and counts. Suggestions can repeat the exact label.
+          document.body.innerHTML = `
+            <nav><a href="/home">Home</a><a href="/notifications">Notifications</a>
+              <a href="/reader">Profile</a></nav><main></main>`;
+          const column = document.querySelector('main');
+          const inspectProfile = () => __INSPECT_UNMARKED__;
+          const follow = '<button aria-label="Follow @writer">Follow</button>';
+          const following = '<a href="/writer/following">12 Following</a>';
+          const followers = '<a href="/writer/verified_followers">34 Followers</a>';
+          const tabs = '<div role="tablist"><a role="tab" href="/writer" aria-selected="true">Posts</a></div>';
+          const render = ({
+            title = '<h1>Offline Artist</h1>', handle = '<span>@writer</span>', bio = '', counts = following + followers,
+            action = follow, tablist = tabs, suggestions = '<button aria-label="Follow @other">Follow</button>'
+          }) => {
+            reset();
+            column.innerHTML = `
+              <div>${title}${handle}${bio}${counts}
+                <button aria-label="Message">Message</button>${action}</div>
+              ${tablist}<section><h2>Who to follow</h2>${suggestions}</section>`;
+            return inspectProfile();
+          };
+          if (render({}) !== 'ready') return 'unmarked profile';
+          const mention = '<div dir="auto"><a href="/agency">@agency</a></div>';
+          if (render({bio:mention}) !== 'ready') return 'linked handle inside bio';
+          if (render({handle:'<div>@writer</div>', bio:'CEO - ' + mention}) !== 'ready')
+            return 'standalone handle before bio';
+          if (render({title:'<div role="heading" aria-level="1">Offline Artist</div>',
+                      suggestions:follow}) !== 'ready') return 'unmarked level-one heading';
+          for (const [reason, change] of [
+            ['suggestion after tabs', {action:'', suggestions:follow}],
+            ['no tab boundary', {tablist:''}],
+            ['between counts', {counts:following + follow + followers, action:''}],
+            ['missing count links', {counts:''}],
+            ['missing following link', {counts:followers}],
+            ['missing followers link', {counts:following}],
+            ['mismatched count link', {counts:following + followers.replace('/writer/', '/other/')}],
+            ['wrong profile handle', {handle:'<span>@other</span>'}],
+            ['linked mention as identity', {handle:'', bio:mention.replaceAll('agency','writer')}],
+            ['two conflicting handles', {bio:'<div>@other</div>'}],
+            ['wrong profile name', {title:'<h1>Other Artist</h1>'}],
+            ['protected heading', {title:'<h1>Offline Artist<span aria-label="Protected account"></span></h1>'}],
+            ['protected before tabs', {action:'<span aria-label="Protected posts"></span>' + follow}],
+            ['wrong follow label', {action:follow.replace('@writer', '@other')}],
+            ['duplicate header controls', {action:follow + follow}],
+          ]) {
+            if (render(change) === 'ready') return reason;
+          }
+          if (calls !== 3 || stray) return 'inspection clicked a control';
           return 'ok';
         })()"#.to_owned();
         for (tag, state, step) in [
@@ -137,6 +187,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ] {
             code = code.replace(tag, &call(state, step)?);
         }
+        reader.id.clear();
+        let inspect = script(
+            &reader,
+            &author,
+            &Control {
+                state: State::Available,
+                protected: false,
+                id: None,
+            },
+            Step::Inspect,
+        )?;
+        code = code.replace("__INSPECT_UNMARKED__", &inspect);
         Ok(code)
     }
     struct Check {

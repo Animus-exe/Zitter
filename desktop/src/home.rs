@@ -10,11 +10,12 @@ fn needs_navigation(
     resume: bool,
     target: Option<Tab>,
     mounted: bool,
-    can_replace: bool,
+    paging: bool,
 ) -> bool {
-    // The mounted reader can be several pages below the switcher. Keep
-    // that scrolling position until a deliberate selection is verified.
-    manual && !resume && (target.is_none() || !mounted || !can_replace)
+    // A completed page-down can leave both tabs mounted. Try them on
+    // explicit selection. A missing switcher has a bounded fallback in
+    // Check::poll. Never race an active read or reuse a tab for Refresh.
+    manual && !resume && (target.is_none() || !mounted || paging)
 }
 
 #[derive(Default)]
@@ -35,6 +36,17 @@ pub(super) struct Updates {
 }
 
 impl Updates {
+    #[cfg(target_os = "macos")]
+    pub(super) fn reader_scrolled(&mut self) {
+        // In-flight probes and pinned buttons refer to the old viewport.
+        // A verified, already captured batch can still be merged by ID.
+        if !self.manual {
+            self.offer = None;
+            self.check = None;
+            self.next = None;
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn switching_tabs(&self) -> bool {
         self.target.is_some()
@@ -297,7 +309,7 @@ impl App {
             || !self
                 .ctx
                 .input(|i| i.focused && i.viewport().minimized != Some(true))
-            || !self.x.pages.can_replace_home()
+            || self.home_paging()
             || self.x.home_tab.as_deref().and_then(Tab::from_label) != Some(tab)
         {
             return Err("Home changed. Refresh to check for new posts.".into());
@@ -439,6 +451,10 @@ impl App {
     #[cfg(target_os = "macos")]
     pub(super) fn poll_home(&mut self, ctx: &Context, frame: &eframe::Frame) {
         const INTERVAL: Duration = Duration::from_secs(120);
+        // Check once while a newly displayed Home feed is still mounted.
+        // X can offer the next batch just after painting the first rows.
+        // All subsequent idle checks keep the normal low-power cadence.
+        const AFTER_PAINT: Duration = Duration::from_secs(8);
         if !self.signed_in()
             || self.desk != Desk::Feed
             || self.view != View::Timeline
@@ -472,8 +488,11 @@ impl App {
             .as_ref()
             .or(self.x.surface.as_ref())
             .filter(|web| web.path().as_deref() == Some("/home"));
+        let paging = self.home_paging();
         let state = &mut self.x.updates;
-        if !self.x.pages.can_replace_home() || current.is_none() {
+        // A real page-down invalidates the pinned button at the source.
+        // A completed page-down must not suppress all subsequent offers.
+        if current.is_none() {
             state.offer = None;
         }
         if state.new_count().is_some() {
@@ -482,7 +501,8 @@ impl App {
         let manual = state.manual;
         if !manual {
             if current.is_none()
-                || !self.x.pages.can_replace_home()
+                || paging
+                || !self.x.pages.home_at_top() && self.x.home_tab.is_none()
                 || !self.store.data.check_home
                 || self.sort != Sort::Following
                 || !self.query.is_empty()
@@ -494,7 +514,7 @@ impl App {
                 return;
             }
             let now = Instant::now();
-            let next = *state.next.get_or_insert(now + INTERVAL);
+            let next = *state.next.get_or_insert(now + AFTER_PAINT);
             if next > now && state.check.is_none() {
                 ctx.request_repaint_after(next - now);
                 return;
@@ -514,6 +534,12 @@ impl App {
                     .or(selected.filter(|_| manual && !state.resume));
                 let step = if let Some(tab) = target {
                     Step::Select(tab, tab.selection(&self.account.handle, &self.account.id)?)
+                } else if !manual && !self.x.pages.home_at_top() {
+                    let tab = selected.ok_or("Select a Home timeline to check for updates.")?;
+                    Step::ProbeButton(
+                        tab,
+                        tab.updates(&self.account.handle, &self.account.id, None)?,
+                    )
                 } else if !manual && let Some(tab) = selected {
                     Step::Probe(
                         tab,
@@ -536,7 +562,7 @@ impl App {
                     state.resume,
                     state.target,
                     current.is_some(),
-                    self.x.pages.can_replace_home(),
+                    paging,
                 );
                 state.check = Some(Check::start(frame, source, step, load)?);
             }
@@ -568,10 +594,16 @@ impl App {
         };
         state.manual = false;
         state.resume = false;
+        let revealed = state.check.as_ref().is_some_and(Check::revealed);
         let fresh = state.check.take().and_then(|check| check.fresh);
-        state.next = Some(Instant::now() + INTERVAL);
+        let delay = if manual && outcome.is_ok() {
+            AFTER_PAINT
+        } else {
+            INTERVAL
+        };
+        state.next = Some(Instant::now() + delay);
         if self.store.data.check_home {
-            ctx.request_repaint_after(INTERVAL);
+            ctx.request_repaint_after(delay);
         }
         if let Some(target) = state.target.take() {
             let loaded = outcome.and_then(|snapshot| self.accept_home_tab(target, snapshot));
@@ -592,6 +624,11 @@ impl App {
             return;
         }
         let result = outcome.and_then(|snapshot| self.collect_home(snapshot, manual));
+        if revealed && result.is_ok() {
+            // Only the accepted, user-requested batch brought the mounted
+            // list back to its head. A stale click leaves paging intact.
+            self.x.pages.replace_timeline(&mut self.x.surface, None);
+        }
         let from_composer = std::mem::take(&mut self.x.updates.from_composer);
         // Keep the exact source of the accepted Home batch for its controls.
         // Never disrupt an in-flight reaction or a scrolled paging source.
@@ -687,21 +724,21 @@ mod tests {
     #[test]
     fn idle_resume_and_tab_selection_avoid_an_extra_home_load() {
         for mounted in [true, false] {
-            for can_replace in [true, false] {
-                assert!(!needs_navigation(false, false, None, mounted, can_replace));
-                assert!(!needs_navigation(true, true, None, mounted, can_replace));
-                assert!(needs_navigation(true, false, None, mounted, can_replace));
+            for paging in [true, false] {
+                assert!(!needs_navigation(false, false, None, mounted, paging));
+                assert!(!needs_navigation(true, true, None, mounted, paging));
+                assert!(needs_navigation(true, false, None, mounted, paging));
                 for target in [Tab::ForYou, Tab::Following] {
                     assert_eq!(
-                        needs_navigation(true, false, Some(target), mounted, can_replace),
-                        !mounted || !can_replace
+                        needs_navigation(true, false, Some(target), mounted, paging),
+                        !mounted || paging
                     );
                     assert!(!needs_navigation(
                         false,
                         false,
                         Some(target),
                         mounted,
-                        can_replace
+                        paging
                     ));
                 }
             }
@@ -739,6 +776,48 @@ mod tests {
         );
         assert_eq!(app.posts[0].id, "25");
         assert!(app.browser_requests.is_empty());
+    }
+
+    #[test]
+    fn verified_updates_replace_older_paging_until_show_posts_is_chosen() {
+        let mut app = window();
+        app.next = Some("visible".into());
+        app.to_top = false;
+        let ctx = app.ctx.clone();
+        configure(&ctx);
+        let render = |app: &mut App| {
+            let output = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.center(ui, rect(0., 0., 600., 800.), false);
+                });
+            });
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        render(&mut app);
+        let before = render(&mut app);
+        assert!(!before.iter().any(|s| s == "Show posts"));
+        assert!(before.iter().any(|s| s == "Load older posts"));
+        app.collect_home(incoming("reader", "Following", &[25, 24, 22, 21]), false)
+            .unwrap();
+        let ready = render(&mut app);
+        assert_eq!(
+            ready.iter().filter(|s| s.as_str() == "Show posts").count(),
+            1
+        );
+        assert_eq!(app.x.updates.new_count(), Some(2));
+        assert_eq!(app.posts[0].id, "22");
+        assert!(app.reselect_home());
+        assert_eq!(app.posts[0].id, "25");
+        assert_eq!(app.store.data.quick, "unsent");
+        assert_eq!(app.x.updates.new_count(), None);
+        assert!(!render(&mut app).iter().any(|s| s == "Show posts"));
     }
 
     #[test]
@@ -795,6 +874,39 @@ mod tests {
         assert!(app.reposted.contains("22") && app.liked.contains("27"));
         assert!(app.to_top && !app.x.updates.refreshing());
         assert_eq!(app.store.data.quick, "unsent");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn scrolling_invalidates_the_previous_button_but_not_captured_posts() {
+        let mut updates = Updates {
+            offer: Some((Tab::Following, 35)),
+            ..Default::default()
+        };
+        updates.reader_scrolled();
+        assert_eq!(updates.new_count(), None);
+        assert!(!updates.refreshing());
+        updates.ready = Some(incoming("reader", "Following", &[27, 26]));
+        updates.reader_scrolled();
+        assert_eq!(updates.new_count(), Some(2));
+    }
+
+    #[test]
+    fn successive_batches_rearm_show_posts_without_reusing_previous_rows() {
+        let mut app = window();
+        for head in [24, 26, 28] {
+            let page = || incoming("reader", "Following", &[head, head - 1, head - 2]);
+            app.collect_home(page(), false).unwrap();
+            assert_eq!(app.x.updates.new_count(), Some(2));
+            assert!(app.reselect_home());
+            assert_eq!(app.posts[0].id, head.to_string());
+            assert_eq!(app.posts.len(), (head - 20) as usize);
+            assert!(app.x.updates.new_count().is_none());
+            app.collect_home(page(), false).unwrap();
+            assert!(app.x.updates.new_count().is_none());
+            assert_eq!(app.store.data.quick, "unsent");
+            assert!(app.browser_requests.is_empty());
+        }
     }
 
     #[test]

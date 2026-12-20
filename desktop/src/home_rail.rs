@@ -18,6 +18,45 @@ enum Choice {
 }
 
 impl App {
+    #[cfg(target_os = "macos")]
+    pub(super) fn report_home_avatars(&self) {
+        let report = |kind: &str, images: &mut dyn Iterator<Item = Option<&str>>| {
+            let (mut rows, mut supplied, mut decoded) = (0, 0, 0);
+            for image in images {
+                rows += 1;
+                if let Some(url) = image {
+                    supplied += 1;
+                    decoded += usize::from(self.media.decoded_avatar(url));
+                }
+            }
+            eprintln!(
+                "Zitter check | {kind} avatars: {rows} rows, {supplied} supplied, {decoded} decoded"
+            );
+        };
+        report(
+            "Home",
+            &mut self.posts.iter().map(|post| post.author.avatar.as_deref()),
+        );
+        report(
+            "Quote",
+            &mut self
+                .posts
+                .iter()
+                .filter_map(|p| p.quote.as_ref())
+                .map(|q| q.author.avatar.as_deref()),
+        );
+        report(
+            "Sidebar",
+            &mut std::iter::once(self.account.avatar.as_deref()).chain(
+                self.x
+                    .recommendations
+                    .iter()
+                    .flat_map(|r| &r.data.suggestions)
+                    .map(|s| s.avatar.as_deref()),
+            ),
+        );
+    }
+
     fn rail_identity(&self) -> Id {
         Id::new((
             &self.account.handle,

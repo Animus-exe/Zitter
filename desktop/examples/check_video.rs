@@ -220,7 +220,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |cc| {
             let web = webkit::Surface::new(cc)?;
             web.stage();
-            web.load_fixture(FIXTURE);
+            web.load_home_fixture(FIXTURE);
             Ok(Box::new(Check {
                 web,
                 checks: Some(checks),

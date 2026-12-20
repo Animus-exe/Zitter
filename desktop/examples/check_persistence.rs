@@ -264,6 +264,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(reply) = self.reply.take() {
                 if reply.as_deref() == Ok("saved") && self.peer.is_some() {
+                    // The cache release must preserve the marker in the peer
+                    // as well as the cookie and storage on cold launch.
+                    web.release_memory_cache();
                     // Read the dummy marker from the other, still-hidden view.
                     self.web = self.peer.take();
                     self.requested = false;

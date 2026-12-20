@@ -48,12 +48,102 @@ const NEEDS_PROFILES: &str = "This saved X profile needs macOS 14 or later.";
 
 // Keep the desktop layout, including its sidebar and virtualized scroll
 // window, independent of the Mac's display size. WebKit page zoom scales
-// the rendered page, so halve the frame too to retain the CSS dimensions.
+// the rendered page. Scale both axes with it to keep the CSS dimensions
+// while reducing the backing surfaces for the offscreen reader only.
+// Home uses whole-page scrolling. Nested scrollers in conversations and
+// Explore need the original scale to avoid rounding into neighboring rows.
 const STAGED_ZOOM: f64 = 0.5;
+const HOME_ZOOM: f64 = 0.15;
 
-fn staged_frame() -> NSRect {
-    let size = NSSize::new(1220. * STAGED_ZOOM, 1500. * STAGED_ZOOM);
+// A busy feed may never reach the idle timer. Count actual page advances
+// and trim only between reads. Throttle by both activity and elapsed time.
+#[derive(Default, Copy, Clone)]
+struct HomeCache {
+    advances: u8,
+    last_trim: Option<Instant>,
+}
+
+impl HomeCache {
+    fn advanced(&mut self) {
+        self.advances = self.advances.saturating_add(1);
+    }
+
+    fn take_trim(&mut self, now: Instant, parked: bool) -> bool {
+        let cooldown = if parked { 5 } else { 9 };
+        if !parked && self.advances < 6
+            || self
+                .last_trim
+                .is_some_and(|last| now.saturating_duration_since(last).as_secs() < cooldown)
+        {
+            return false;
+        }
+        self.advances = 0;
+        self.last_trim = Some(now);
+        true
+    }
+}
+
+fn staged_frame(zoom: f64) -> NSRect {
+    let size = NSSize::new(1220. * zoom, 1500. * zoom);
     NSRect::new(NSPoint::new(-size.width - 40., 0.), size)
+}
+
+// A media-heavy first post can occupy the entire resting reader. Give a
+// user-requested Home batch room to lay out more rows, without scrolling
+// or changing the column width. Never keep a discarded document alive.
+pub struct HomeBatchFrame {
+    view: Weak<WKWebView>,
+    expanded: NSRect,
+}
+
+impl HomeBatchFrame {
+    // A virtualized list can stop supplying rows at an enlarged size.
+    // Reflow at the original size once, keeping the same document.
+    pub fn restore_sample(&mut self) -> bool {
+        let Some(view) = self.view.load() else {
+            return false;
+        };
+        let normal = staged_frame(HOME_ZOOM);
+        if self.expanded == normal || view.frame() != self.expanded || view.isHidden() {
+            return false;
+        }
+        self.expanded = normal;
+        view.setFrame(normal);
+        true
+    }
+
+    pub fn restored(&self) -> bool {
+        self.expanded == staged_frame(HOME_ZOOM)
+    }
+
+    // A small viewport can land entirely on a tall card. Let WebKit lay
+    // out one more screen, without advancing past an unverified row.
+    pub fn widen_sample(&mut self) -> bool {
+        let Some(view) = self.view.load() else {
+            return false;
+        };
+        let height = staged_frame(HOME_ZOOM).size.height;
+        if self.expanded.size.height != height * 2.
+            || view.frame() != self.expanded
+            || view.isHidden()
+        {
+            return false;
+        }
+        self.expanded.size.height = height * 3.;
+        view.setFrame(self.expanded);
+        true
+    }
+}
+
+impl Drop for HomeBatchFrame {
+    fn drop(&mut self) {
+        if !self.restored()
+            && let Some(view) = self.view.load()
+            && view.frame() == self.expanded
+        {
+            view.setFrame(staged_frame(HOME_ZOOM));
+        }
+    }
 }
 
 fn profile_id(profile: &str) -> Result<Retained<NSUUID>, String> {
@@ -403,6 +493,17 @@ impl ZitterNavigationDelegate {
 
 pub struct Surface {
     view: Retained<WKWebView>,
+    // Fixed for each requested document. A redirect, tab change or
+    // re-staging a paged reader must not resize it midway through a read.
+    staged_zoom: Cell<f64>,
+    media_suspended: Cell<bool>,
+    // None only when an idle Home document was hidden by the reader itself.
+    // A deliberately hidden sign-in or companion must never be auto-shown.
+    last_home_use: Cell<Option<Instant>>,
+    // Only browsing and playback can arm an idle cache release. A badge
+    // poll, window resize or repaint alone must never flush the cache.
+    cache_used: Cell<bool>,
+    home_cache: Cell<HomeCache>,
     // WKWebView's navigationDelegate is a weak property.
     delegate: Retained<ZitterNavigationDelegate>,
 }
@@ -600,7 +701,7 @@ impl Surface {
                 .setJavaScriptCanOpenWindowsAutomatically(false);
             let view = WKWebView::initWithFrame_configuration(
                 WKWebView::alloc(mtm),
-                staged_frame(),
+                staged_frame(STAGED_ZOOM),
                 &config,
             );
             // Establish desktop metrics before the first navigation, even
@@ -616,7 +717,15 @@ impl Surface {
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setHidden(true);
             host.addSubview(&view);
-            Ok(Self { view, delegate })
+            Ok(Self {
+                view,
+                delegate,
+                staged_zoom: Cell::new(STAGED_ZOOM),
+                media_suspended: Cell::new(false),
+                last_home_use: Cell::new(Some(Instant::now())),
+                cache_used: Cell::new(false),
+                home_cache: Cell::default(),
+            })
         }
     }
 
@@ -647,6 +756,7 @@ impl Surface {
     }
 
     pub fn show(&self, rect: egui::Rect, scale: f32) {
+        self.last_home_use.set(Some(Instant::now()));
         if !rect.is_finite() || !rect.is_positive() || !scale.is_finite() || scale <= 0.0 {
             return self.hide();
         }
@@ -655,6 +765,7 @@ impl Surface {
             return;
         };
         // The provider's interactive sign-in screen always uses normal zoom.
+        self.suspend_home_media(false);
         self.set_zoom(1.);
         let frame = child_frame(rect, scale, host.bounds(), host.isFlipped());
         if self.view.frame() != frame {
@@ -682,26 +793,182 @@ impl Surface {
     /// WebKit suspends rendering for hidden views. Park the native child
     /// outside the host's bounds so it cannot cover or intercept the UI.
     pub fn stage(&self) {
-        let Some(host) = (unsafe { self.view.superview() }) else {
+        self.last_home_use.set(Some(Instant::now()));
+        if unsafe { self.view.superview() }.is_none() {
             return;
-        };
-        let frame = staged_frame();
-        if self.view.frame() != frame {
-            self.view.setFrame(frame);
         }
-        self.set_zoom(STAGED_ZOOM);
+        self.apply_staged_frame();
         if self.view.isHidden() {
             self.view.setHidden(false);
         }
+        self.return_staged_focus();
+    }
+
+    // WebKit can focus a descendant after loading a conversation, long
+    // after stage() returned. Only reclaim focus from this offscreen
+    // reader. Never steal it from a visible sign-in view or another field.
+    pub fn return_staged_focus(&self) {
         if let Some(window) = self.view.window()
-            && window.firstResponder().is_some_and(|r| {
-                std::ptr::eq(
-                    &*r as *const _ as *const (),
-                    &*self.view as *const _ as *const (),
-                )
-            })
+            && let Some(responder) = window.firstResponder()
+            && let Some(focused) = responder.downcast_ref::<NSView>()
+            && focused.isDescendantOf(&self.view)
+            && self.view.frame().max().x <= 0.
+            && let Some(host) = unsafe { self.view.superview() }
         {
             window.makeFirstResponder(Some(&host));
+        }
+    }
+
+    fn apply_staged_frame(&self) {
+        let zoom = self.staged_zoom.get();
+        let frame = staged_frame(zoom);
+        if self.view.frame() != frame {
+            self.view.setFrame(frame);
+        }
+        self.set_zoom(zoom);
+    }
+
+    pub fn expand_home_batch(&self) -> Option<HomeBatchFrame> {
+        self.expand_home(3.)
+    }
+
+    // Once the original top batch is behind us, two screens are enough
+    // for an overlap and a new byline. Avoid mounting a third screen of
+    // photos and video players on every subsequent wheel gesture.
+    pub fn expand_home_page(&self) -> Option<HomeBatchFrame> {
+        self.expand_home(2.)
+    }
+
+    fn expand_home(&self, screens: f64) -> Option<HomeBatchFrame> {
+        let mut expanded = staged_frame(HOME_ZOOM);
+        if self.staged_zoom.get() != HOME_ZOOM
+            || self.view.frame() != expanded
+            || self.view.isHidden()
+            || self.loading()
+            || self.path().as_deref() != Some("/home")
+        {
+            return None;
+        }
+        expanded.size.height *= screens;
+        self.view.setFrame(expanded);
+        Some(HomeBatchFrame {
+            view: Weak::from_retained(&self.view),
+            expanded,
+        })
+    }
+
+    fn prepare_document(&self, home: bool) {
+        self.use_home();
+        self.suspend_home_media(false);
+        let zoom = if home { HOME_ZOOM } else { STAGED_ZOOM };
+        if self.staged_zoom.replace(zoom) != zoom {
+            self.apply_staged_frame();
+        }
+    }
+
+    /// Keep Home mounted for paging and badges, but prevent the offscreen
+    /// page from running its own video players behind the native feed.
+    pub fn suspend_home_media(&self, idle: bool) {
+        if !available!(macos = 12.0) {
+            return;
+        }
+        let suspended = idle && self.staged_zoom.get() == HOME_ZOOM;
+        if self.media_suspended.replace(suspended) != suspended {
+            // SAFETY: The main-thread view is retained. WebKit counts calls,
+            // so only send transitions and balance any suspension on teardown.
+            unsafe {
+                self.view
+                    .setAllMediaPlaybackSuspended_completionHandler(suspended, None);
+            }
+        }
+    }
+
+    // Hiding the offscreen child lets WebKit relinquish drawing surfaces.
+    // Leave it attached to the window with the same scroll position and URL.
+    pub fn idle_home(&self, ctx: &egui::Context, needed: bool) {
+        if self.staged_zoom.get() != HOME_ZOOM {
+            return;
+        }
+        if needed {
+            if !self.media_suspended.get() {
+                self.cache_used.set(true);
+            }
+            self.use_home();
+        } else if let Some(last) = self.last_home_use.get() {
+            let quiet = std::time::Duration::from_secs(5);
+            let elapsed = last.elapsed();
+            if elapsed < quiet {
+                if self.media_suspended.get()
+                    && self.home_cache.get().advances >= 6
+                    && !self.loading()
+                    && self.view.frame() == staged_frame(HOME_ZOOM)
+                    && self.path().as_deref() == Some("/home")
+                {
+                    self.trim_home_cache(false);
+                }
+                ctx.request_repaint_after(quiet - elapsed);
+            } else {
+                self.park_idle_home();
+            }
+        }
+    }
+
+    pub fn park_idle_home(&self) {
+        if self.staged_zoom.get() == HOME_ZOOM
+            && !self.view.isHidden()
+            && !self.loading()
+            && self.view.frame().max().x <= 0.
+            && self.path().as_deref() == Some("/home")
+        {
+            self.park_reader();
+            self.last_home_use.set(None);
+            if self.cache_used.get() {
+                self.trim_home_cache(true);
+            }
+        }
+    }
+
+    fn trim_home_cache(&self, parked: bool) {
+        let mut cache = self.home_cache.get();
+        if cache.take_trim(Instant::now(), parked) {
+            self.home_cache.set(cache);
+            // Decoders can finish after an active trim. Release those
+            // trailing resources once, when the reader is parked.
+            self.cache_used.set(!parked);
+            self.release_memory_cache();
+        }
+    }
+
+    // Request eviction of in-memory resources from Zitter's own store.
+    // No disk cache, cookies, local storage, or other website data types.
+    pub fn release_memory_cache(&self) {
+        use objc2_foundation::NSSet;
+        use objc2_web_kit::WKWebsiteDataTypeMemoryCache;
+        let finished = RcBlock::new(|| {});
+        // SAFETY: The view owns a configured store. WebKit copies the block
+        // and retains the requested data types for the asynchronous operation.
+        unsafe {
+            let types = NSSet::from_slice(&[WKWebsiteDataTypeMemoryCache]);
+            self.view
+                .configuration()
+                .websiteDataStore()
+                .removeDataOfTypes_modifiedSince_completionHandler(
+                    &types,
+                    &NSDate::distantPast(),
+                    &finished,
+                );
+        }
+    }
+
+    pub fn home_parked(&self) -> bool {
+        self.last_home_use.get().is_none()
+    }
+
+    fn use_home(&self) {
+        if self.staged_zoom.get() == HOME_ZOOM
+            && self.last_home_use.replace(Some(Instant::now())).is_none()
+        {
+            self.stage();
         }
     }
 
@@ -732,10 +999,26 @@ impl Surface {
         unsafe {
             self.view.scrollPageDown(None);
         }
+        if self.staged_zoom.get() == HOME_ZOOM {
+            self.cache_used.set(true);
+            let mut cache = self.home_cache.get();
+            cache.advanced();
+            self.home_cache.set(cache);
+        }
         true
     }
 
+    /// Stop drawing a retained, offscreen list while keeping its exact scroll
+    /// position. Unlike leaving sign-in this must not steal keyboard focus.
+    pub fn park_reader(&self) {
+        if !self.view.isHidden() && self.view.frame().max().x <= 0. {
+            self.return_staged_focus();
+            self.view.setHidden(true);
+        }
+    }
+
     pub fn hide(&self) {
+        self.last_home_use.set(Some(Instant::now()));
         self.dismiss_link();
         self.delegate.dismiss();
         if !self.view.isHidden() {
@@ -755,6 +1038,7 @@ impl Surface {
 
     pub fn load(&self, url: &str) -> Result<(), String> {
         self.dismiss_link();
+        let home = url == zitter_api::actions::HOME;
         let url = NSURL::URLWithString(&NSString::from_str(url))
             .filter(|url| allowed(url, true))
             .ok_or("Only https://x.com pages can open in this panel.")?;
@@ -765,6 +1049,7 @@ impl Surface {
             .reserve(Instant::now())?;
         self.delegate.dismiss();
         self.delegate.ivars().notice.take();
+        self.prepare_document(home);
         let request = NSURLRequest::requestWithURL(&url);
         // SAFETY: The request contains a valid HTTPS URL. WebKit retains it as needed.
         unsafe { self.view.loadRequest(&request) }
@@ -777,6 +1062,13 @@ impl Surface {
     #[allow(dead_code)]
     pub fn load_fixture(&self, html: &str) {
         self.fixture_at("https://x.com/home", html);
+    }
+
+    #[cfg(debug_assertions)]
+    #[allow(dead_code)]
+    pub fn load_home_fixture(&self, html: &str) {
+        self.prepare_document(true);
+        self.load_fixture(html);
     }
 
     /// Offline notifications fixture. Never navigates to the base URL.
@@ -801,6 +1093,7 @@ impl Surface {
     #[cfg(debug_assertions)]
     #[allow(dead_code)]
     pub fn load_video_fixture(&self, html: &str) {
+        self.prepare_document(true);
         let base = NSURL::URLWithString(&NSString::from_str("https://x.com/home"));
         let html = NSString::from_str(&format!(
             r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src blob:; form-action 'none'; base-uri 'none'">{html}"#
@@ -901,6 +1194,7 @@ impl Surface {
             callback(Err("Wait for a readable X page to finish loading.".into()));
             return;
         }
+        self.use_home();
         let callback = Cell::new(Some(callback));
         let completion = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
             let Some(callback) = callback.take() else {
@@ -932,6 +1226,7 @@ impl Surface {
 impl Drop for Surface {
     fn drop(&mut self) {
         self.hide();
+        self.suspend_home_media(false);
         // SAFETY: Both the view and its delegate are retained during teardown.
         unsafe {
             self.view.stopLoading();
@@ -963,12 +1258,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn staged_page_preserves_desktop_layout_at_one_quarter_pixel_area() {
-        let frame = staged_frame();
-        assert!(frame.origin.x + frame.size.width < 0.);
-        assert_eq!(frame.size.width / STAGED_ZOOM, 1220.);
-        assert_eq!(frame.size.height / STAGED_ZOOM, 1500.);
-        assert_eq!(frame.size.width * frame.size.height, 1220. * 1500. / 4.);
+    fn trimming_bounds_continuous_paging_without_flushing_every_page() {
+        let now = Instant::now();
+        let mut cache = HomeCache::default();
+        for _ in 0..6 {
+            assert!(!cache.take_trim(now, false));
+            cache.advanced();
+        }
+        assert!(cache.take_trim(now, false));
+        for _ in 0..300 {
+            cache.advanced();
+        }
+        assert!(!cache.take_trim(now, true));
+        assert!(!cache.take_trim(now, false));
+        let later = now + std::time::Duration::from_secs(12);
+        assert!(cache.take_trim(later, false));
+        let idle = later + std::time::Duration::from_secs(12);
+        assert!(!cache.take_trim(idle, false));
+        assert!(cache.take_trim(idle, true));
+    }
+
+    #[test]
+    fn staged_pages_preserve_desktop_layout_and_nested_scroll_offsets() {
+        for zoom in [HOME_ZOOM, STAGED_ZOOM] {
+            let frame = staged_frame(zoom);
+            assert!(frame.origin.x + frame.size.width < 0.);
+            assert_eq!(frame.size.width / zoom, 1220.);
+            assert_eq!(frame.size.height / zoom, 1500.);
+        }
+        assert_eq!(staged_frame(HOME_ZOOM).size, NSSize::new(183., 225.));
+        assert_eq!(staged_frame(STAGED_ZOOM).size, NSSize::new(610., 750.));
     }
 
     #[test]

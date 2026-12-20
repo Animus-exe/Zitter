@@ -166,7 +166,13 @@ impl Pipeline {
             return Ok(false);
         };
         if let Some(tex) = &mut self.texture {
-            tex.set(image, TextureOptions::LINEAR);
+            // Reuse GPU storage for steady playback. A stream can still
+            // change resolution, in which case it needs a full allocation.
+            if image.size == tex.size() {
+                tex.set_partial([0, 0], image, TextureOptions::LINEAR);
+            } else {
+                tex.set(image, TextureOptions::LINEAR);
+            }
         } else {
             self.texture = Some(ctx.load_texture("playing-video", image, TextureOptions::LINEAR));
         }
@@ -292,6 +298,17 @@ mod tests {
         tx.try_send((1, sample(5))).unwrap();
         player.outstanding = 2;
         assert!(player.present(&ctx, Instant::now()).unwrap());
-        assert_eq!(player.texture.unwrap().size(), [5, 2]);
+        assert_eq!(player.texture.as_ref().unwrap().size(), [5, 2]);
+        let manager = ctx.tex_manager();
+        let _ = manager.write().take_delta();
+        for (width, offset) in [(5, Some([0, 0])), (6, None)] {
+            tx.try_send((1, sample(width))).unwrap();
+            player.outstanding = 1;
+            assert!(player.present(&ctx, Instant::now()).unwrap());
+            let delta = manager.write().take_delta();
+            assert_eq!(delta.set.len(), 1);
+            assert_eq!(delta.set[0].1.pos, offset);
+            assert_eq!(player.texture.as_ref().unwrap().size(), [width, 2]);
+        }
     }
 }

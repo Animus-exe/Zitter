@@ -22,6 +22,22 @@ pub const fn rgb(n: u32) -> Color32 {
     Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
 
+#[cfg(target_os = "macos")]
+fn symbol_fonts() -> &'static [(&'static str, Vec<u8>)] {
+    // Share the same bytes between egui's font definitions and its rasterizer.
+    static FONTS: std::sync::OnceLock<Vec<(&str, Vec<u8>)>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        ["Apple Symbols.ttf", "Supplemental/STIXGeneral.otf"]
+            .into_iter()
+            .filter_map(|name| {
+                let bytes = std::fs::read(format!("/System/Library/Fonts/{name}")).ok()?;
+                ab_glyph::FontRef::try_from_slice(&bytes).ok()?;
+                Some((name, bytes))
+            })
+            .collect()
+    })
+}
+
 pub fn configure(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     for (name, data) in [
@@ -46,19 +62,15 @@ pub fn configure(ctx: &Context) {
         .insert(0, "Inter".into());
     // Use local math/symbol faces when present. They cover stylized display names.
     #[cfg(target_os = "macos")]
-    for name in ["Apple Symbols.ttf", "Supplemental/STIXGeneral.otf"] {
-        if let Ok(data) = std::fs::read(format!("/System/Library/Fonts/{name}"))
-            && ab_glyph::FontRef::try_from_slice(&data).is_ok()
-        {
-            fonts
-                .font_data
-                .insert(name.into(), FontData::from_owned(data).into());
-            fonts
-                .families
-                .get_mut(&FontFamily::Proportional)
-                .unwrap()
-                .push(name.into());
-        }
+    for &(name, ref bytes) in symbol_fonts() {
+        fonts
+            .font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+        fonts
+            .families
+            .get_mut(&FontFamily::Proportional)
+            .unwrap()
+            .push(name.into());
     }
     let mut bold = fonts.families[&FontFamily::Proportional].clone();
     bold[0] = "Semibold".into();
@@ -138,8 +150,12 @@ pub fn theme(ctx: &Context, dark: bool) {
 }
 /// The angular Z from the app icon without the icon's rounded square.
 pub fn brand(ui: &Ui, center: Pos2, size: f32) {
+    brand_color(ui, center, size, INK);
+}
+
+pub fn brand_color(ui: &Ui, center: Pos2, size: f32, color: Color32) {
     let p = |x: f32, y: f32| center + vec2(x - 16., y - 16.) * (size / 32.);
-    let ink = tone(ui, INK);
+    let ink = tone(ui, color);
     for points in [
         [p(5., 3.), p(31., 3.), p(26., 9.), p(0., 9.)],
         [p(22., 8.), p(27., 8.), p(10., 24.), p(4., 24.)],

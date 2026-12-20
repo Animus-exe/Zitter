@@ -27,3 +27,9 @@ cookies*.json
 *.har
 /docs/live-*.png
 node_modules/
+
+# Keep signed-in screenshots and live session reports local.
+/docs/live-*.jpg
+/docs/live-*.jpeg
+/Zitter-live-scroll.csv
+/Zitter-build*-scroll.csv

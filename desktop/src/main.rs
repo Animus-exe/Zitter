@@ -94,12 +94,27 @@ use zitter_api::{Author, FxTwitter, Page, Post, Reader, Source, TwitterApi, read
 
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 
+fn window_icon() -> IconData {
+    // Finder and the Dock already use the full-resolution bundle resource.
+    // An explicit empty icon leaves it in place without keeping a second
+    // 1024 × 1024 RGBA copy in the viewport.
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe().is_ok_and(|exe| {
+        exe.parent()
+            .and_then(|bin| bin.parent())
+            .is_some_and(|contents| contents.join("Resources/Zitter.icns").is_file())
+    }) {
+        return IconData::default();
+    }
+    eframe::icon_data::from_png_bytes(ICON).expect("bundled app icon")
+}
+
 fn main() -> eframe::Result {
     desktop_notifications::install();
     let viewport = ViewportBuilder::default()
         .with_inner_size([1210., 805.])
         .with_min_inner_size([700., 600.])
-        .with_icon(eframe::icon_data::from_png_bytes(ICON).expect("bundled app icon"))
+        .with_icon(window_icon())
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false);
@@ -346,6 +361,9 @@ impl App {
                     Launch::CheckPost | Launch::CheckReply | Launch::CheckProfile
                 )
                 || app.login.remembered() && std::env::args_os().any(|a| a == "--check-home");
+            if app.check_session {
+                app.media.check_avatars();
+            }
             if verify {
                 app.launch = Launch::Alerts;
                 app.preview_pending = true;
@@ -365,32 +383,11 @@ impl App {
     }
     fn with_stores(ctx: &Context, demo: Store, public: Store) -> Self {
         configure(ctx);
-        let mut media = Media::default();
-        macro_rules! avatar {
-            ($key:literal,$num:literal) => {
-                media.insert(
-                    ctx,
-                    $key,
-                    include_bytes!(concat!("../assets/avatar-", $num, ".jpg")),
-                )
-            };
-        }
-        avatar!("terrain", "0");
-        avatar!("eliparker", "1");
-        avatar!("noralin", "2");
-        avatar!("marcusbuilds", "3");
-        avatar!("offlinehours", "4");
-        avatar!("ashashah", "5");
-        avatar!("byteclub", "6");
-        avatar!("studio", "7");
-        avatar!("me", "8");
-        media.insert(ctx, "dusk", include_bytes!("../assets/dusk.jpg"));
-        media.insert(ctx, "walk", include_bytes!("../assets/walk.jpg"));
         let mut app = Self {
             #[cfg(test)]
             browser_requests: Vec::new(),
             ctx: ctx.clone(),
-            media,
+            media: Media::default(),
             #[cfg(target_os = "macos")]
             inline_video: None,
             #[cfg(target_os = "macos")]
@@ -596,6 +593,13 @@ impl App {
             if let Some(page) = self.cache.remove(&src) {
                 self.posts = page.posts;
                 self.next = page.next;
+                #[cfg(target_os = "macos")]
+                if matches!(src, Source::Profile | Source::Mentions)
+                    && self.x.pages.home.is_some()
+                    && let Some(web) = &self.x.surface
+                {
+                    web.stage();
+                }
             } else if self.demo() {
                 self.demo_feed();
             } else {
@@ -890,7 +894,7 @@ impl App {
             self.stop_video();
             self.gif = Default::default();
         }
-        self.media.clear_remote();
+        self.media.clear_session();
         self.api_key.zeroize();
         self.account = who;
         self.session = session;
@@ -1496,6 +1500,22 @@ impl App {
             self.selected_video_action();
             return;
         }
+        #[cfg(target_os = "macos")]
+        if self.signed_in()
+            && self.selected.is_some()
+            && self.view != View::Drafts
+            && Self::fresh_feed_key(ctx, Key::U)
+            && ctx.memory(|m| m.focused().is_none())
+        {
+            let posts = self.keyboard_posts();
+            if let Some(index) = self.selection_index(&posts) {
+                let post = posts[index].clone();
+                if reader::real(&post) && !post.author.handle.is_empty() {
+                    self.service(actions::Service::Profile, Some(&post));
+                }
+            }
+            return;
+        }
         let open = self.selected.is_some()
             && pressed(Key::Enter)
             && !ctx.input(|i| i.modifiers.shift || i.modifiers.ctrl)
@@ -1607,6 +1627,9 @@ impl App {
 impl eframe::App for App {
     #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        // Pack glyphs into narrower rows instead of allocating the GPU's
+        // maximum row width. Glyph scale and the photo limits stay the same.
+        input.max_texture_side = input.max_texture_side.map(|limit| limit.min(4096));
         self.mac_menu_input(ctx, input);
     }
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
@@ -1666,6 +1689,14 @@ impl eframe::App for App {
         }
         #[cfg(target_os = "macos")]
         self.sync_video(ctx, frame);
+        #[cfg(target_os = "macos")]
+        if self.check_session
+            && self.media.take_avatar_changes()
+            && self.view == View::Timeline
+            && self.source == Source::Home
+        {
+            self.report_home_avatars();
+        }
         #[cfg(target_os = "macos")]
         self.sync_mac_menu(ctx, frame);
     }
@@ -1967,6 +1998,28 @@ mod ui_tests {
         assert_eq!(ui.app.posts.len(), examples().len());
         assert!(ui.app.error.is_none());
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn author_shortcut_only_opens_the_selected_native_profile() {
+        let mut ui = TestWindow::new("keyboard-author");
+        ui.app.session = Session::SignedIn;
+        ui.app.login.grant_for_test(false);
+        ui.app.posts[0].id = "5566".into();
+        ui.app.posts[0].author.handle = "Writer".into();
+        ui.key(Key::U);
+        assert!(ui.app.x.pane.is_none());
+        ui.key(Key::J);
+        ui.key(Key::U);
+        assert_eq!(
+            ui.app.x.pane,
+            Some(Pane::Author {
+                handle: "Writer".into(),
+                append: false
+            })
+        );
+        assert!(ui.app.browser_requests.is_empty() && ui.app.follow_action.is_none());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn enter_opens_only_the_selected_post_in_the_native_reader() {

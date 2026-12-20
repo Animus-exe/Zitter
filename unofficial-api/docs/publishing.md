@@ -8,7 +8,7 @@
 
 Your app handles OAuth, stores the token and asks the user to confirm the account and action. Pass the user access token and expected numeric X user ID to the publisher. When the publisher drops, it clears its copy of the token. Keep tokens out of source code, logs and issue reports.
 
-The [module’s documented scopes](../src/publishing.rs) are `tweet.read` and `users.read` plus `tweet.write` for text posts and replies or `like.write` for likes and unlikes. See the project’s [release considerations](../../README.md#before-a-public-release) before distributing your app.
+The [module’s documented scopes](../src/publishing.rs) are `tweet.read` and `users.read` plus `tweet.write` for text posts and replies or `like.write` for likes and unlikes. See the project’s [account access and privacy notes](../../README.md#account-access-and-privacy) before distributing your app.
 
 ## Check inputs offline
 

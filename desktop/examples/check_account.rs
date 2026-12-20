@@ -660,6 +660,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
               const errors = [];
               {OWN_AVATAR_VARIANTS}
               {HOME_SIDEBAR_VARIANTS}
+              const recycling = document.querySelector('article');
+              recycling.querySelectorAll = () => {{ throw new Error('recycled card'); }};
+              const neighbors = JSON.parse(home())?.posts;
+              delete recycling.querySelectorAll;
+              if (!neighbors?.some(p => p.id === '14') || neighbors.some(p => p.id === '12'))
+                errors.push('recycled Home card broke adjacent posts');
               const reject = reason => {{
                 if (home() !== 'null' || badges() !== 'null') errors.push(reason);
               }};
@@ -685,6 +691,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
               if (painted?.account?.avatar !== readerImage.src ||
                   painted?.posts[0]?.author?.avatar !== writerImage.src) errors.push('painted Home avatars');
               const writerAvatar = () => JSON.parse(home()).posts[0].author.avatar;
+              const writerAnchor = writerImage.closest('a');
+              writerImage.parentElement.setAttribute('aria-hidden','true');
+              if (writerAvatar() !== writerImage.src) errors.push('decorative linked avatar');
+              const writerRow = writerAnchor.closest('article');
+              writerRow.style.transform = 'translateY(-' + (writerImage.getBoundingClientRect().bottom + 4) + 'px)';
+              if (writerImage.getBoundingClientRect().bottom > 0 || writerAvatar() !== writerImage.src)
+                errors.push('partly visible post lost linked avatar');
+              writerImage.parentElement.style.transform = 'translateY(-500px)';
+              if (writerAvatar()) errors.push('avatar outside its post');
+              writerImage.parentElement.style.transform = '';
+              writerAnchor.href = '/someone_else';
+              if (writerAvatar()) errors.push('clipped avatar from another account');
+              writerRow.style.transform = '';
+              if (writerAvatar()) errors.push('different linked avatar');
+              writerAnchor.href = '/writer';
+              writerAnchor.hidden = true;
+              if (writerAvatar()) errors.push('unpainted linked avatar');
+              writerAnchor.hidden = false;
+              writerImage.parentElement.removeAttribute('aria-hidden');
               writerLayer.style.left = '5px';
               if (writerAvatar()) errors.push('misaligned avatar');
               writerLayer.style.left = '0';

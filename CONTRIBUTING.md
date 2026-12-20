@@ -87,4 +87,4 @@ cargo run --locked -p zitter-api --example timeline -- ESA
 
 Build or fetch the workspace dependencies first. With Python 3 and Rust on your path, run `python3 scripts/export-source.py --folder`. Review the resulting `open-source/` and `dist/Zitter-source.zip`. The exporter includes the desktop and API crates, their assets, examples, licenses, guides, CI workflow and build scripts. It prunes the lockfile offline. It refuses to replace an export with local changes, including a new Git checkout. Move that copy aside if you want a fresh export. Omit `--folder` to produce just the ZIP.
 
-Review the [release considerations](README.md#before-a-public-release) before distributing a build.
+Review the [account access and privacy notes](README.md#account-access-and-privacy) before distributing a build.

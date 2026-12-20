@@ -48,45 +48,204 @@ fn replies_button(ui: &Ui, origin: Pos2, space: f32) -> bool {
     resp.clicked()
 }
 
-fn home_update_label(count: usize) -> String {
-    match count {
-        0 => "New posts".into(),
-        1 => "1 new post".into(),
-        _ => format!("{} new posts", grouped_count(count as u64)),
+// Breathe for a moment, then sleep between pulses. Keep the same phase
+// as the control moves from the composer to the top of the timeline.
+fn new_posts_pulse(ui: &Ui) -> f32 {
+    let Some(now) = ui.input(|input| {
+        (input.focused && input.viewport().minimized != Some(true)).then_some(input.time)
+    }) else {
+        return 0.;
+    };
+    if ui.style().animation_time <= 0. {
+        return 0.;
+    }
+    let frame = ui.ctx().cumulative_frame_nr();
+    let id = Id::new("home-update-pulse");
+    let start = ui.data_mut(|data| {
+        let (last, start) = data.get_temp::<(u64, f64)>(id).unwrap_or((frame, now));
+        let start = if frame.saturating_sub(last) > 1 {
+            now
+        } else {
+            start
+        };
+        data.insert_temp(id, (frame, start));
+        start
+    });
+    const PERIOD: f64 = 3.2;
+    const ACTIVE: f64 = 1.4;
+    let phase = (now - start).rem_euclid(PERIOD);
+    if phase >= ACTIVE {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(PERIOD - phase));
+        return 0.;
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(60));
+    (std::f64::consts::PI * phase / ACTIVE).sin().powi(2) as f32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HomeLoad {
+    New(usize),
+    Older,
+    Loading,
+    Retry,
+}
+
+impl HomeLoad {
+    fn label(self) -> String {
+        match self {
+            Self::New(_) => "Show posts".into(),
+            Self::Older => "Load older posts".into(),
+            Self::Loading => "Loading posts…".into(),
+            Self::Retry => "Retry older posts".into(),
+        }
+    }
+
+    fn button(self, ui: &Ui, center: Pos2, enabled: bool) -> bool {
+        let fresh = matches!(self, Self::New(_));
+        let enabled = enabled && self != Self::Loading;
+        let ink = if fresh {
+            WHITE
+        } else if enabled {
+            INK
+        } else {
+            GREY
+        };
+        let fg = tone(ui, ink);
+        let label = ui
+            .painter()
+            .layout_no_wrap(self.label(), font(14., true), fg);
+        // X can signal that updates exist without providing a total.
+        let badge = match self {
+            Self::New(n) if n > 0 => Some(ui.painter().layout_no_wrap(
+                grouped_count(n as u64),
+                font(12., true),
+                tone(ui, INK),
+            )),
+            _ => None,
+        };
+        let badge_width = badge.as_ref().map_or(0., |b| (b.size().x + 12.).max(21.));
+        let extra = if badge.is_some() {
+            badge_width + 8.
+        } else {
+            0.
+        };
+        let r = Rect::from_center_size(center, vec2(label.size().x + 94. + extra, 38.));
+        // A pending pointer press must not switch from paging to refreshing.
+        let id = ui.make_persistent_id(("home-load", fresh));
+        let response = ui.interact(
+            r,
+            id,
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        response.widget_info(|| {
+            let name = match self {
+                Self::New(1) => "Show 1 new post".into(),
+                Self::New(n) if n > 1 => format!("Show {} new posts", grouped_count(n as u64)),
+                _ => label.text().to_owned(),
+            };
+            WidgetInfo::labeled(WidgetType::Button, enabled, name)
+        });
+        if ui.is_rect_visible(r) {
+            let hot = enabled && (response.hovered() || response.has_focus());
+            let pulse = if fresh && enabled {
+                new_posts_pulse(ui)
+            } else {
+                0.
+            };
+            let t = ui.ctx().animate_bool_with_time(id.with("halo"), hot, 0.15);
+            let glow = tone(ui, INK);
+            for (blur, strength) in [(18, 0.17), (6, 0.12)] {
+                let shadow = egui::epaint::Shadow {
+                    offset: [0, 0],
+                    blur,
+                    spread: 0,
+                    color: glow.gamma_multiply(if enabled {
+                        strength + 0.13 * t + 0.16 * pulse
+                    } else {
+                        0.04
+                    }),
+                };
+                ui.painter().add(shadow.as_shape(r, 19));
+            }
+            let fill = match (fresh, response.is_pointer_button_down_on(), hot) {
+                (true, true, _) => PRESSED,
+                (true, _, _) => INK,
+                (false, true, _) => LIGHT,
+                (false, _, true) => SIDE,
+                _ => WHITE,
+            };
+            box_fill(ui, r, 19, fill);
+            ui.painter().rect_stroke(
+                r,
+                19,
+                Stroke::new(1., glow.gamma_multiply(0.38 + 0.52 * t)),
+                StrokeKind::Inside,
+            );
+            let mark = pos2(r.left() + 25., center.y);
+            if pulse > 0. {
+                ui.painter().circle_stroke(
+                    mark,
+                    12. + 4. * pulse,
+                    Stroke::new(1., fg.gamma_multiply(0.32 * pulse)),
+                );
+            }
+            brand_color(ui, mark, 19. + 3. * pulse, ink);
+            ui.painter().vline(
+                r.left() + 45.,
+                center.y - 8. ..=center.y + 8.,
+                Stroke::new(1., fg.gamma_multiply(0.3)),
+            );
+            ui.painter().galley(
+                pos2(r.left() + 56., center.y - label.size().y / 2.),
+                label,
+                fg,
+            );
+            if let Some(number) = badge {
+                let pill = Rect::from_center_size(
+                    pos2(r.right() - 38. - badge_width / 2., center.y),
+                    vec2(badge_width, 21.),
+                );
+                box_fill(ui, pill, 11, WHITE);
+                ui.painter()
+                    .galley(pill.center() - number.size() * 0.5, number, tone(ui, INK));
+            }
+            let p = pos2(r.right() - 21., center.y);
+            if self == Self::Loading {
+                Spinner::new()
+                    .color(fg)
+                    .paint_at(ui, Rect::from_center_size(p, vec2(15., 15.)));
+            } else {
+                glyph(
+                    ui,
+                    p,
+                    if fresh { I::ArrowUp } else { I::ArrowDown },
+                    16.,
+                    ink,
+                );
+            }
+        }
+        enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked()
     }
 }
 
-fn home_update_button(ui: &Ui, center_x: f32, top: f32, count: usize) -> bool {
-    let title = home_update_label(count);
-    let fg = tone(ui, WHITE);
-    let label = ui.painter().layout_no_wrap(title, font(15., true), fg);
-    // Keep the arrow, a six-point gap and the text centered as a group.
-    let width = label.size().x + 22.;
-    let size = vec2(width + 28., 38.);
+// Keep the new-posts shortcut reachable after the composer scrolls away.
+fn pinned_updates(ui: &Ui, center_x: f32, top: f32, count: usize) -> bool {
+    let size = vec2(280., 58.);
     Area::new(Id::new("home-new-posts"))
         .order(Order::Middle)
         .movable(false)
         .default_size(size)
         .fixed_pos(pos2(center_x - size.x / 2., top))
+        .sense(Sense::hover())
         .show(ui.ctx(), |ui| {
-            let (r, response) = ui.allocate_exact_size(size, Sense::click());
-            let response = response
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Jump to new posts");
-            response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label.text()));
-            let bg = if response.is_pointer_button_down_on() {
-                PRESSED
-            } else if response.hovered() || response.has_focus() {
-                BODY
-            } else {
-                INK
-            };
-            box_fill(ui, r, 19, bg);
-            let left = r.center() - vec2(width / 2., 0.);
-            glyph(ui, left + vec2(8., 0.), I::ArrowUp, 16., WHITE);
-            ui.painter()
-                .galley(left + vec2(22., -label.size().y / 2.), label, fg);
-            response.clicked()
+            let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+            HomeLoad::New(count).button(ui, r.center(), true)
         })
         .inner
 }
@@ -1520,8 +1679,21 @@ impl App {
             scroll = scroll.vertical_scroll_offset(0.);
             self.to_top = false;
         }
-        let mut update_y = top + 12.;
+        let home = compact_home
+            && self.signed_in()
+            && self.source == Source::Home
+            && self.query.is_empty()
+            && self.sort == Sort::Following;
+        let fresh = self.x.updates.new_count().filter(|_| home);
+        let mut pin_updates = true;
+        let enabled = self.dialog == Dialog::None
+            && !Popup::is_any_open(ui.ctx())
+            && !self.x.updates.refreshing()
+            && self.job.is_none();
+        #[cfg(target_os = "macos")]
+        let enabled = enabled && self.can_switch_home() && !self.home_paging();
         scroll.show(&mut child, |ui| {
+            let mut older_visible = false;
             ui.spacing_mut().item_spacing.y = 0.;
             if self.view == View::Drafts {
                 self.draft_list(ui);
@@ -1542,31 +1714,56 @@ impl App {
                     && self.query.is_empty()
                 {
                     self.inline_composer(ui);
-                    // Stay in the space between the composer tools and the
-                    // Post button until that row has scrolled out of view.
-                    update_y = update_y.max(ui.next_widget_position().y - 48.);
+                    if home && (fresh.is_some() || self.next.is_some()) {
+                        let (row, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::hover());
+                        line(ui, row.left(), row.bottom() - 1., row.width());
+                        pin_updates = row.top() < top;
+                        if let Some(count) = fresh {
+                            if !pin_updates
+                                && HomeLoad::New(count).button(ui, row.center(), enabled)
+                            {
+                                self.checkpoint("Activated Show posts below the composer");
+                                self.reselect_home();
+                            }
+                        } else {
+                            older_visible = row.top() >= ui.clip_rect().top()
+                                && row.bottom() <= ui.clip_rect().bottom();
+                            #[cfg(target_os = "macos")]
+                            let button = if self.home_paging() || self.x.updates.refreshing() {
+                                HomeLoad::Loading
+                            } else if self.home_retry() {
+                                HomeLoad::Retry
+                            } else {
+                                HomeLoad::Older
+                            };
+                            #[cfg(not(target_os = "macos"))]
+                            let button = HomeLoad::Older;
+                            if button.button(ui, row.center(), enabled) {
+                                #[cfg(target_os = "macos")]
+                                self.load_older_from_header();
+                                #[cfg(not(target_os = "macos"))]
+                                self.refresh(true);
+                            }
+                        }
+                    }
                 }
                 if !(self.browser()
                     && self.view == View::Timeline
                     && self.posts.is_empty()
                     && self.query.is_empty())
                 {
-                    self.feed(ui, jump);
+                    self.feed(ui, jump, older_visible);
                 }
             }
         });
-        // A floating control leaves the actual scroll geometry unchanged
-        // while waiting for an explicit jump to the refreshed timeline.
-        if compact_home
-            && self.signed_in()
-            && self.query.is_empty()
-            && self.dialog == Dialog::None
-            && self.sort == Sort::Following
+        if pin_updates
+            && enabled
             && !ui.ctx().wants_keyboard_input()
-            && !Popup::is_any_open(ui.ctx())
-            && let Some(count) = self.x.updates.new_count()
-            && home_update_button(ui, area.center().x, update_y, count)
+            && let Some(count) = fresh
+            && pinned_updates(ui, area.center().x, top + 1., count)
         {
+            self.checkpoint("Activated pinned Show posts");
             self.reselect_home();
         }
     }
@@ -1994,6 +2191,18 @@ impl Row<'_> {
         if self.scroll {
             ui.scroll_to_rect(r, Some(if detail { Align::Min } else { Align::Center }));
         }
+        // A fast wheel gesture can skip the byline while leaving a tall
+        // photo in view. Warm nearby portraits only for laid-out feed rows.
+        let viewport = ui.clip_rect();
+        if self.signed_in
+            && !detail
+            && viewport.is_positive()
+            && r.bottom() >= viewport.top() - 180.
+            && r.top() < viewport.bottom() + (viewport.height() * 2.).min(1800.)
+            && (r.top() < viewport.top() || r.top() >= viewport.bottom())
+        {
+            media.prepare_avatar(ui.ctx(), post.author.avatar.as_deref());
+        }
         if !ui.is_rect_visible(r) {
             return None;
         }
@@ -2199,11 +2408,15 @@ impl Row<'_> {
                     w,
                     h,
                 );
-                if let Some(t) = media.get(ui.ctx(), key) {
-                    image_at(ui, &t, tile, if pictures == 1 { 15 } else { 8 }, true);
-                } else {
-                    box_fill(ui, tile, 15, LIGHT);
-                    glyph(ui, tile.center(), I::Image, 26., DIM);
+                // The post header can be visible while a gallery is still
+                // below the viewport. Defer fetching each tile until needed.
+                if ui.is_rect_visible(tile) {
+                    if let Some(t) = media.get(ui.ctx(), key) {
+                        image_at(ui, &t, tile, if pictures == 1 { 15 } else { 8 }, true);
+                    } else {
+                        box_fill(ui, tile, 15, LIGHT);
+                        glyph(ui, tile.center(), I::Image, 26., DIM);
+                    }
                 }
                 if let Some(selected) = photo_action(ui, tile, post, idx) {
                     action = Some(selected);
@@ -2230,7 +2443,7 @@ impl Row<'_> {
                 let preview = video
                     .poster
                     .as_ref()
-                    .filter(|_| large)
+                    .filter(|_| large && ui.is_rect_visible(tile))
                     .and_then(|url| media.get(ui.ctx(), url));
                 let label = if video.gif { "GIF" } else { "Video" };
                 if let Some(preview) = preview {
@@ -2330,17 +2543,12 @@ impl Row<'_> {
             text(ui, end + 5., item_y, handle, 14., false, GREY);
             ui.painter()
                 .galley(pos2(x + 13., card.top() + 40.), excerpt, tone(ui, BODY));
+            let thumbnail = rect(card.right() - 79., card.top() + 11., 68., 68.);
             if let Some(key) = &item.photo
+                && ui.is_rect_visible(thumbnail)
                 && let Some(t) = media.get(ui.ctx(), key)
             {
-                let size = 68.;
-                image_at(
-                    ui,
-                    &t,
-                    rect(card.right() - size - 11., card.top() + 11., size, size),
-                    9,
-                    true,
-                );
+                image_at(ui, &t, thumbnail, 9, true);
             }
             if resp.clicked() {
                 action = Some(Action::QuotedPost);
@@ -2583,7 +2791,7 @@ impl Row<'_> {
     }
 }
 impl App {
-    fn feed(&mut self, ui: &mut Ui, jump: Option<Jump>) {
+    fn feed(&mut self, ui: &mut Ui, jump: Option<Jump>, older_visible: bool) {
         let thread_id = (self.view == View::Thread)
             .then(|| reader::id_from_link(&self.lookup))
             .flatten();
@@ -2961,19 +3169,21 @@ impl App {
             let native = false;
             if native {
                 #[cfg(target_os = "macos")]
-                self.paging_footer(ui, r);
-            } else if pill(
-                ui,
-                Rect::from_center_size(r.center(), vec2(170., 38.)),
-                if self.signed_in() {
-                    "Load older posts"
-                } else if self.view == View::Thread {
-                    "Load more replies"
-                } else {
-                    "Load older posts"
-                },
-                false,
-            ) {
+                self.paging_footer(ui, r, older_visible);
+            } else if !older_visible
+                && pill(
+                    ui,
+                    Rect::from_center_size(r.center(), vec2(170., 38.)),
+                    if self.signed_in() {
+                        "Load older posts"
+                    } else if self.view == View::Thread {
+                        "Load more replies"
+                    } else {
+                        "Load older posts"
+                    },
+                    false,
+                )
+            {
                 self.refresh(true);
             }
         }
@@ -3510,19 +3720,168 @@ mod sidebar_tests {
     }
 
     #[test]
-    fn new_posts_button_is_centered_and_fits_between_composer_tools() {
+    fn only_visible_actionable_updates_pulse_and_the_hit_target_stays_put() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let draw = |time, mode: HomeLoad, enabled, focused, minimized, onscreen| {
+            let mut input = RawInput {
+                time: Some(time),
+                focused,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&ViewportId::ROOT)
+                .unwrap()
+                .minimized = Some(minimized);
+            let out = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    mode.button(ui, pos2(if onscreen { 220. } else { -400. }, 120.), enabled);
+                });
+            });
+            let ring = out.shapes.iter().any(|s| {
+                matches!(&s.shape, Shape::Circle(c)
+                if c.radius > 12. && c.radius <= 16. && c.stroke.width > 0.)
+            });
+            let title = out.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == "Show posts" => Some(t.pos),
+                _ => None,
+            });
+            (ring, title)
+        };
+        let fresh = HomeLoad::New(4);
+        let (start, title) = draw(0., fresh, true, true, false, true);
+        assert!(!start && title.is_some());
+        assert_eq!(draw(0.7, fresh, true, true, false, true), (true, title));
+        assert_eq!(draw(2., fresh, true, true, false, true), (false, title));
+        assert_eq!(draw(3.9, fresh, true, true, false, true), (true, title));
+        assert!(!draw(4., fresh, false, true, false, true).0);
+        assert!(!draw(4.1, fresh, true, false, false, true).0);
+        assert!(!draw(4.2, fresh, true, true, true, true).0);
+        assert!(!draw(4.3, fresh, true, true, false, false).0);
+        assert_eq!(
+            draw(4.4, HomeLoad::Older, true, true, false, true),
+            (false, None)
+        );
+        assert_eq!(
+            draw(5., HomeLoad::Retry, true, true, false, true),
+            (false, None)
+        );
+        let unknown = HomeLoad::New(0);
+        assert!(!draw(6., unknown, true, true, false, true).0);
+        assert!(draw(6.7, unknown, true, true, false, true).0);
+        ctx.style_mut(|style| style.animation_time = 0.);
+        assert!(!draw(6.8, unknown, true, true, false, true).0);
+    }
+
+    #[test]
+    fn home_load_requires_a_click_on_the_same_available_action() {
+        for dark in [false, true] {
+            let ctx = Context::default();
+            configure(&ctx);
+            theme(&ctx, dark);
+            let p = pos2(222., 160.);
+            let frame = |mode: HomeLoad, enabled: bool, press: Option<bool>| {
+                let mut events = vec![Event::PointerMoved(p)];
+                if let Some(pressed) = press {
+                    events.push(Event::PointerButton {
+                        pos: p,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                let mut clicked = false;
+                let out = ctx.run(
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default().show(ctx, |ui| {
+                            clicked = mode.button(ui, p, enabled);
+                        });
+                    },
+                );
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
+                    if t.galley.text() == mode.label() && (t.pos.y + t.galley.size().y/2. - p.y).abs() < 1.)));
+                clicked
+            };
+            for (mode, enabled) in [
+                (HomeLoad::Older, true),
+                (HomeLoad::Retry, true),
+                (HomeLoad::Loading, true),
+                (HomeLoad::New(8), false),
+                (HomeLoad::New(2), true),
+            ] {
+                assert!(!frame(mode, enabled, None));
+                assert!(!frame(mode, enabled, Some(true)));
+                assert_eq!(
+                    frame(mode, enabled, Some(false)),
+                    enabled && mode != HomeLoad::Loading
+                );
+            }
+            frame(HomeLoad::Older, true, None);
+            assert!(!frame(HomeLoad::Older, true, Some(true)));
+            assert!(!frame(HomeLoad::New(3), true, Some(false)));
+        }
+    }
+
+    #[test]
+    fn home_load_uses_its_own_row_below_a_multiline_draft() {
+        let mut app = app();
+        app.session = Session::SignedIn;
+        app.source = Source::Home;
+        app.view = View::Timeline;
+        app.sort = Sort::Following;
+        app.next = Some("visible".into());
+        app.store.data.quick = "First line\nSecond line\nThird line".into();
+        let ctx = app.ctx.clone();
+        configure(&ctx);
+        let mut draw = || {
+            ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.center(ui, rect(0., 0., 600., 720.), false);
+                });
+            })
+        };
+        draw();
+        let out = draw();
+        let bounds = |title: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == title => {
+                        Some(Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {title}"))
+        };
+        let load = bounds("Load older posts");
+        assert_eq!(
+            out.shapes
+                .iter()
+                .filter(
+                    |s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "Load older posts")
+                )
+                .count(),
+            1
+        );
+        assert!(load.top() > bounds("Draft").bottom() + 14.);
+        assert!((load.center().x - 309.).abs() <= 2.);
+        assert_eq!(app.store.data.quick, "First line\nSecond line\nThird line");
+    }
+
+    #[test]
+    fn pinned_new_posts_stay_centered_below_the_tabs() {
         let ctx = Context::default();
         configure(&ctx);
         let area = Columns::new(rect(0., 0., 1080., 600.), false).main;
-        for (count, text) in [
-            (0, "New posts"),
-            (1, "1 new post"),
-            (9_999, "9,999 new posts"),
-        ] {
-            assert_eq!(home_update_label(count), text);
+        for (count, number) in [(0, None), (1, Some("1")), (9_999, Some("9,999"))] {
             let draw = |ctx: &Context| {
                 CentralPanel::default().show(ctx, |ui| {
-                    home_update_button(ui, area.center().x, 120., count);
+                    pinned_updates(ui, area.center().x, 120., count);
                 });
             };
             let _ = ctx.run(RawInput::default(), draw);
@@ -3531,9 +3890,26 @@ mod sidebar_tests {
                 .memory(|m| m.area_rect(Id::new("home-new-posts")))
                 .unwrap();
             assert!((button.center().x - area.center().x).abs() <= 1.);
-            assert!(button.left() >= area.left() + FEED_INSET + 112. + 17.);
-            assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
-                if t.galley.text() == text && t.pos.x + t.galley.size().x < button.right())));
+            assert!(button.left() >= area.left() && button.right() <= area.right());
+            assert!((button.top() - 120.).abs() <= 1.);
+            let shown: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.pos.x + t.galley.size().x < button.right() => {
+                        Some(t.galley.text())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(shown.contains(&"Show posts"));
+            assert_eq!(
+                shown
+                    .iter()
+                    .find(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+                    .copied(),
+                number
+            );
         }
     }
 

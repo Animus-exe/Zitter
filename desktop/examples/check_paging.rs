@@ -1,5 +1,5 @@
 //! Run `cargo run --locked --offline -p zitter --example check_paging`.
-//! Check native page-down on a staged, ephemeral WebKit viewport. The page
+//! Check native page-down before and after parking a WebKit reader. The page
 //! is local and contains no scripts or external resources.
 #[cfg(all(target_os = "macos", debug_assertions))]
 #[path = "../src/webkit.rs"]
@@ -44,10 +44,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         total: f64,
         page: usize,
     }
+    enum Expect {
+        Start,
+        Expanded(webkit::HomeBatchFrame),
+        Smaller(webkit::HomeBatchFrame),
+        Recovered(webkit::HomeBatchFrame),
+        Restored,
+        Advance(Sample, Instant),
+        Resume(Sample),
+    }
     struct Check {
         web: webkit::Surface,
         started: Instant,
-        previous: Option<(Sample, Instant)>,
+        expected: Expect,
         next: Instant,
         pending: Option<Rc<OnceCell<Result<String, String>>>>,
         finished: Rc<OnceCell<Result<(), String>>>,
@@ -59,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("Timed out waiting for offline WebKit paging.".into());
             }
             if self.web.loading() || self.web.path().as_deref() != Some("/home") {
-                if self.previous.is_some() {
+                if !matches!(self.expected, Expect::Start) {
                     return Err("Paging unexpectedly navigated away from the fixture.".into());
                 }
                 return Ok(false);
@@ -81,10 +90,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let sample: Sample = serde_json::from_str(result.as_deref().map_err(Clone::clone)?)
                 .map_err(|_| "The fixture has no visible article at the viewport center.")?;
             self.pending = None;
-            if sample.width < 1000. || sample.height < 1000. || sample.total < 5. * sample.height {
+            if matches!(
+                self.expected,
+                Expect::Expanded(_) | Expect::Smaller(_) | Expect::Recovered(_)
+            ) {
+                let height = if matches!(self.expected, Expect::Smaller(_)) {
+                    3000.
+                } else {
+                    4500.
+                };
+                if sample.width != 1220. || sample.height != height || sample.y != 0. {
+                    return Err(format!("Unexpected Home viewport: {sample:?}"));
+                }
+                match std::mem::replace(&mut self.expected, Expect::Restored) {
+                    Expect::Expanded(frame) => {
+                        drop(frame);
+                        self.expected = Expect::Smaller(
+                            self.web.expand_home_page().ok_or("Home did not resize")?,
+                        );
+                    }
+                    Expect::Smaller(mut frame) => {
+                        if !frame.widen_sample() || frame.widen_sample() {
+                            return Err("Home must recover the viewport exactly once".into());
+                        }
+                        self.expected = Expect::Recovered(frame);
+                    }
+                    Expect::Recovered(mut frame) => {
+                        if !frame.restore_sample() || frame.restore_sample() || frame.widen_sample()
+                        {
+                            return Err("Home must return to normal size only once".into());
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                self.next = now + Duration::from_millis(250);
+                return Ok(false);
+            }
+            if sample.width != 1220. || sample.height != 1500. || sample.total < 5. * sample.height
+            {
                 return Err(format!("Expected a tall staged viewport, got {sample:?}."));
             }
-            if let Some((previous, requested)) = &self.previous {
+            if let Expect::Advance(previous, requested) = &self.expected {
                 let delta = sample.y - previous.y;
                 if delta < previous.height * 0.5 || sample.page == previous.page {
                     if requested.elapsed() < Duration::from_secs(3) {
@@ -100,8 +146,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "Page down skipped content. Before {previous:?}, after {sample:?}."
                     ));
                 }
+            } else if let Expect::Resume(previous) = &self.expected {
+                if !self.web.window_visible() {
+                    return Err("The read did not wake the parked Home reader.".into());
+                }
+                if sample.page != previous.page || (sample.y - previous.y).abs() > 1. {
+                    return Err(format!(
+                        "Parking changed the scroll position. Before {previous:?}, after {sample:?}."
+                    ));
+                }
             } else if sample.page != 0 || sample.y != 0. {
                 return Err(format!("Fixture did not start at the top. Got {sample:?}."));
+            }
+            if matches!(self.expected, Expect::Start) {
+                self.expected =
+                    Expect::Expanded(self.web.expand_home_batch().ok_or("Home did not expand")?);
+                self.next = now + Duration::from_millis(250);
+                return Ok(false);
             }
             println!(
                 "Fixture page {} at y={} of {}",
@@ -110,11 +171,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if sample.page == 2 {
                 return Ok(true);
             }
+            // Leave the reader hidden across AppKit turns at a nonzero offset.
+            if sample.page == 1 && matches!(self.expected, Expect::Advance(..)) {
+                self.web.park_idle_home();
+                if self.web.window_visible() {
+                    return Err("The parked reader is still visible.".into());
+                }
+                self.expected = Expect::Resume(sample);
+                self.next = now + Duration::from_millis(250);
+                return Ok(false);
+            }
             self.web.stage();
             if !self.web.page_down() {
                 return Err("The fixture rejected native page down.".into());
             }
-            self.previous = Some((sample, now));
+            self.expected = Expect::Advance(sample, now);
             self.next = now + Duration::from_millis(500);
             Ok(false)
         }
@@ -137,6 +208,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_active(false)
+            // The wake assertion needs an unoccluded window, even when the
+            // terminal running the check occupies the whole display.
+            .with_always_on_top()
             .with_inner_size([420., 160.]),
         ..Default::default()
     };
@@ -146,12 +220,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |cc| {
             let web = webkit::Surface::new(cc)?;
             web.stage();
-            web.load_fixture(FIXTURE);
+            web.load_home_fixture(FIXTURE);
             let started = Instant::now();
             Ok(Box::new(Check {
                 web,
                 started,
-                previous: None,
+                expected: Expect::Start,
                 next: started + Duration::from_millis(250),
                 pending: None,
                 finished: output,

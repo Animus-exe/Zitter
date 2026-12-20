@@ -58,7 +58,7 @@ function link(src, href) {
   if (page) return page.file + suffix;
   if (!anchor && /^unofficial-api\/src\/[\w/]+\.rs$/.test(path))
     return path.replace('unofficial-api/src/', 'reference/src/zitter_api/') + '.html' + suffix;
-  if (/^(docs\/(brand\/)?[\w-]+\.(png|svg)|desktop\/assets\/[\w-]+\.jpg)$/.test(path)) {
+  if (/^(docs\/(brand\/)?[\w-]+\.(png|svg|jpg)|desktop\/assets\/[\w-]+\.jpg)$/.test(path)) {
     copy(path, 'assets/' + path);
     return 'assets/' + path;
   }

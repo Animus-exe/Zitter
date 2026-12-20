@@ -29,7 +29,7 @@ const quotedPost = (row, original) => {
     if (!photo && !excerpt) continue;
     candidates.set(id,{id, text:excerpt, photo, author:{
       id:'',handle,name:name(by,handle),verified:verified(byline),
-      avatar:image(card.querySelector('img[src*="/profile_images/"]'),'profile_images')
+      avatar:bylinePortrait(card, handle, el => card.contains(el) && !text?.contains(el))
     }});
   }
   return candidates.size === 1 ? candidates.values().next().value : null;

@@ -24,27 +24,27 @@ Zitter can [retain one unfinished parent conversation](../desktop/src/parked_thr
 
 ## Let video scroll behind the toolbar
 
-If a [480 × 270 video scrolls 80 points under a toolbar](../desktop/src/video.rs#L622-L631), the visible area becomes 480 × 190. Resizing the player to that height would change the picture as you scroll.
+If a [480 × 270 video scrolls 80 points under a toolbar](../desktop/src/video.rs#L648-L658), the visible area becomes 480 × 190. Resizing the player to that height would change the picture as you scroll.
 
 For direct playback on Mac, [two rectangles](../desktop/src/native_player.rs#L253-L304) solve the problem. The outer AppKit view clips to the visible region. The inner AVKit player stays at its original size and moves inside that region. [Geometry tests](../desktop/src/native_player.rs#L347-L380) cover both coordinate orientations, display scaling and a fully offscreen player.
 
 ## What a signed-in session costs
 
-When I pressed **Back** in build 73, Home looked right, but WebKit still had two pages open. The post I’d just left was taking up memory. In build 74, [Zitter releases that page](../desktop/src/paging.rs#L291-L339) once playback and pending actions finish. In the same test, only Home stayed open and I kept my place. [Regression tests](../desktop/src/paging.rs#L977-L1047) cover Back, pagination and cached profile tabs.
+When I pressed **Back** in build 73, Home looked right, but WebKit still had two pages open. The post I’d just left was taking up memory. Since build 74, [Zitter releases that page](../desktop/src/paging.rs#L301-L360) once playback and pending actions finish. Build 79 does the same when you return to a smart feed. [Regression tests](../desktop/src/paging.rs#L1055-L1130) cover Back, pagination and cached profile tabs.
 
-The [offscreen frame](../desktop/src/webkit.rs#L48-L57) now measures 610 × 750 points with 50% page zoom. This preserves the 1,220 × 1,500 CSS layout while using a quarter of the former minimum pixel area. [Visible sign-in](../desktop/src/webkit.rs#L649-L679) uses normal zoom. The change leaves the native video player, image resolution and alert schedule alone.
+Since build 97, the offscreen Home reader uses a [183 × 225 point frame](../desktop/src/webkit.rs#L48-L56) at 15% zoom. That’s about 44% less drawing area than build 90’s 244 × 300 frame. WebKit still lays out the same 1,220 × 1,500 CSS pixels. The [paging check](../desktop/examples/check_paging.rs) verifies the dimensions, hides and restores the second page, checks its scroll position and advances to the third. Conversations and Explore still use 610 × 750 points at 50% zoom because smaller scales changed which rows were visible after scrolling inside a list. Sign-in stays at normal zoom.
 
-On an Apple M5 with 16 GB of memory and macOS 27.0.1, I browsed posts and replies, played an inline video, then left Home idle for a minute. These figures include all four WebKit helpers attached to the running build 74.
+The Home reader temporarily triples its height when you select **Show posts** or first scroll near the end. Later requests use two screens, which reduces how many photos and videos WebKit has to prepare. A tall video can otherwise fill the first screen, and a short scroll can land entirely on posts already loaded. If a read stalls, Zitter can expand the smaller viewport once in place while keeping the original deadline. When two seconds remain, it can return to normal size for a final read. If an older Home page still has no readable rows after that resize, the original scroll can proceed only after the account and selected tab match again. If two checks on the same Home tab find only known posts, Zitter can advance one more time within the original timeout. The reader returns to its usual size when the read finishes or stops. If the window gets covered during a Home request, Zitter discards the unfinished read and lets the page redraw when it returns. After two minutes it drops the request. Idle checks keep the smaller frame.
 
-| Processes | Average CPU (% of one core) | Median memory | Highest sample |
-| --- | ---: | ---: | ---: |
-| Zitter alone | 0.17% | 242.6 MiB | 293.1 MiB |
-| WebKit helpers | 0.27% | 749.7 MiB | 760.2 MiB |
-| **Combined** | **0.43%** | **992.3 MiB** | **1,042.6 MiB** |
+On macOS 12 and later, Zitter [suspends playback in the offscreen Home reader](../desktop/src/webkit.rs#L871-L885) until the inline player needs it. The [playback check](../desktop/examples/check_video_frames.rs) verifies that repeated idle updates still allow playback, seeking, and resuming. The player reuses the same GPU texture while the video dimensions stay constant.
 
-Each row is calculated independently. The original build 73 idle sample was 1,508.1 MiB with five helpers. A separate run after opening a post and returning to Home measured 1,149.4 MiB on build 73 and 882.3 MiB on build 74. A fresh launch of build 73 with no post opened measured only 618.6 MiB. Live posts, window visibility, media and time since scrolling vary between runs. That’s why I wouldn’t promise the same percentage saving on another Mac.
+Zitter hides inactive list readers between page requests. After five quiet seconds, it can also [hide the Home reader](../desktop/src/webkit.rs#L888-L940). A read wakes the existing page at its saved scroll position. [Playback, account actions and automatic checks for new posts](../desktop/src/video.rs#L481-L506) keep the reader active while they need it.
 
-The GPU helper contributes to the totals. GPU utilization and battery drain were not measured. The locally signed arm64 build 74 download is **6.85 MiB** and its app bundle contains **13.67 MiB** of files. The memory run used the earlier build 74 binary before the separate composer edits.
+During long scrolls, Zitter asks WebKit to release cached resources between reads after at least six page advances and at least nine seconds since the last request. When Home goes idle after paging or playback, it can release the remaining resources after a five-second cooldown. This only affects the in-memory resource cache. The [persistence check](../desktop/examples/check_persistence.rs) verifies that a saved login marker and a test cookie survive that request and a restart.
+
+The app shares fallback font data, uses the bundled Dock icon and [asks macOS to reclaim unused allocations](../desktop/src/media/loader.rs) five seconds after a burst of large image decodes.
+
+Profile pictures can load just ahead of a scroll if the image loader has spare capacity. Zitter allows one extra 350 ms wait for a missing byline picture before moving on. When a tall Home post crosses the window edge, its picture can still load if it sits inside the post and its profile link or avatar container matches the author. If the last new post is missing its picture, the reader can show an extra screen of content during that wait. It can also fill a gap from a repeated post or another byline for the same handle in the feed. Conflicting account IDs or pictures prevent a match. It waits until a photo, video poster or quote thumbnail enters the viewport to fetch it. It decodes demo artwork on demand and skips an intermediate image buffer for RGB photos.
 
 ### Repeat the idle measurement
 
@@ -54,7 +54,13 @@ Open one copy of Zitter.app, wait for Home to load, then run the [measurement sc
 python3 scripts/measure-mac.py
 ```
 
-The script uses macOS process attribution to identify Zitter’s WebKit helpers. It divides the change in cumulative CPU time from `ps` by elapsed wall time, with 100% representing one logical core. CPU counters have hundredth-of-a-second resolution. It samples each process’s physical footprint from `proc_pid_rusage` once a second, including the starting sample, and sums the footprints before computing the median and maximum. The script stops if the process set changes between samples.
+The script uses macOS process attribution to identify Zitter’s WebKit helpers. It divides the change in cumulative CPU time from `ps` by elapsed wall time, with 100% representing one logical core. CPU counters have hundredth-of-a-second resolution. It samples each process’s physical footprint from `proc_pid_rusage` once a second, including the starting sample, and sums the footprints before computing the median and maximum. If a helper changes, the script still counts the current helpers at each sample and omits CPU estimates for affected groups. Restarting either measured app ends the test.
+
+For a side-by-side comparison, open both apps and run this command. Each sample uses the same process list for both apps.
+
+```sh
+python3 scripts/measure-mac.py --compare
+```
 
 To measure the official Discord desktop app, leave one copy running and use the same script with the Discord option.
 
@@ -62,9 +68,7 @@ To measure the official Discord desktop app, leave one copy running and use the 
 python3 scripts/measure-mac.py --discord
 ```
 
-On the same Mac, Discord 0.0.427 and six bundled helpers used 0.45 CPU seconds over 60.07 seconds (0.75% of one core). Their combined memory footprint had a median of 931.0 MiB and a sampled peak of 931.2 MiB. The script includes all processes running from the active Discord app bundle. It reads process counters without inspecting messages or recording the open channel.
-
-For comparison, Zitter used 0.43% CPU and 992 MiB of memory in the build 74 Home sample above. The two sessions differed in content, time since launch and background activity. Discord’s universal app bundles Electron and code for two architectures. Zitter’s arm64 app relies on the copy of WebKit that comes with macOS.
+The script counts processes in the running Discord app bundle. It reads process counters without inspecting messages or recording the open channel. Include WebKit helpers in Zitter’s total when comparing the apps.
 
 ## Measure the part you can isolate
 

@@ -111,8 +111,8 @@ const readHomeSidebar = () => {
     const name = labels.find(s => !s.startsWith('@')) ||
       (parts.length > 1 && !parts[0].startsWith('@') ? parts[0] : who);
     const verified = links.some(a => all(a,'[data-testid="icon-verified"],svg[aria-label="Verified account" i]').some(displayed));
-    const img = links.map(a => a.querySelector('img[src*="/profile_images/"]')).find(Boolean);
-    suggestions.push({handle:who, name, verified, avatar:image(img,'profile_images')});
+    const avatar = bylinePortrait(row, who, el => links.some(a => a.contains(el)));
+    suggestions.push({handle:who, name, verified, avatar});
   };
   const seen = new Set();
   const regions = rail ? [rail, ...all(rail,scope)] : all(document,scope);

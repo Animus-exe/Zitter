@@ -278,9 +278,9 @@ impl App {
         }
     }
 
-    // The shared post-paint observer already checked the owner. Fill only
-    // an absent control on the exact same profile, never overwrite a newer
-    // native action or replace the rest of a previously verified header.
+    // The shared post-paint observer already checked the owner. Posts can
+    // arrive before the header. Once present, preserve every known field
+    // and never overwrite a newer native action.
     pub(crate) fn fill_profile_follow(&mut self, path: &str, incoming: &Profile) {
         let Some(handle) = self.lookup.strip_prefix('@') else {
             return;
@@ -299,16 +299,22 @@ impl App {
         {
             return;
         }
-        if let Some(current) = &mut self.x.author_profile
-            && current.follow.is_none()
-            && current.author.handle == incoming.author.handle
-            && current.author.name == incoming.author.name
-            && current.author.id == incoming.author.id
-        {
+        if let Some(current) = &mut self.x.author_profile {
+            if current.follow.is_some()
+                || current.author.handle != incoming.author.handle
+                || current.author.name != incoming.author.name
+                || current.author.id != incoming.author.id
+            {
+                return;
+            }
             current.follow.clone_from(&incoming.follow);
-            self.check_profile_follow(incoming);
-            self.ctx.request_repaint();
+        } else if self.profile_tab() == profile_tabs::Tab::Posts {
+            self.x.author_profile = Some(incoming.clone());
+        } else {
+            return;
         }
+        self.check_profile_follow(incoming);
+        self.ctx.request_repaint();
     }
 
     fn profile_action_allowed(&self, control: &Control) -> bool {
@@ -635,6 +641,35 @@ mod tests {
         };
         app.x.author_profile = Some(profile.clone());
         (app, profile)
+    }
+
+    #[test]
+    fn late_author_header_requires_the_same_session_route_and_idle_view() {
+        let (mut app, mut incoming) = profile_window();
+        app.x.author_profile = None;
+        incoming.bio = Some("Arrived after posts".into());
+        app.fill_profile_follow("/other", &incoming);
+        app.fill_profile_follow("/writer/with_replies", &incoming);
+        let mut other = incoming.clone();
+        other.author.handle = "other".into();
+        app.fill_profile_follow("/writer", &other);
+        app.x.profile = Some("another-session".into());
+        app.fill_profile_follow("/writer", &incoming);
+        app.x.profile = None;
+        app.x.pane = Some(Pane::CheckAccount);
+        app.fill_profile_follow("/writer", &incoming);
+        app.x.pane = None;
+        app.follow_action = Some(review(State::Available));
+        app.fill_profile_follow("/writer", &incoming);
+        app.follow_action = None;
+        assert!(app.x.author_profile.is_none());
+
+        app.fill_profile_follow("/Writer", &incoming);
+        let current = app.x.author_profile.as_ref().unwrap();
+        assert_eq!(current.bio, incoming.bio);
+        assert_eq!(current.follow, incoming.follow);
+        assert!(!app.allow_follows());
+        assert!(app.follow_action.is_none() && app.browser_requests.is_empty());
     }
 
     #[test]

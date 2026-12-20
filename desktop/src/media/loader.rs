@@ -12,6 +12,28 @@ static ACTIVE: Semaphore = Semaphore::const_new(CONCURRENCY);
 static DECODE: Semaphore = Semaphore::const_new(1);
 type Loaded = (String, Result<ColorImage, Failure>);
 
+// macOS can retain tens of MiB of freed JPEG and resize buffers long after
+// their textures have reached the GPU. Coalesce bursts on the media worker.
+// Only unused allocator pages are eligible. No live texture is evicted.
+#[cfg(target_os = "macos")]
+async fn release_after_burst(mut completed: mpsc::Receiver<()>) {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+    }
+    while completed.recv().await.is_some() {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), completed.recv()).await {
+                Ok(Some(())) => continue,
+                Ok(None) => return,
+                Err(_) => break,
+            }
+        }
+        // SAFETY: Darwin's malloc/malloc.h defines null as all malloc zones
+        // and zero as returning as many unused pages as possible.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+}
+
 // Cards are previews only. Keep their downloads and textures below the
 // full gallery budget without modifying the image URL supplied by X.
 fn limits(path: &str) -> (usize, u32) {
@@ -56,6 +78,12 @@ impl Loader {
                         ctx.request_repaint_after(Duration::from_millis(100));
                         return;
                     };
+                    #[cfg(target_os = "macos")]
+                    let completed = {
+                        let (tx, rx) = mpsc::channel(1);
+                        tokio::spawn(release_after_burst(rx));
+                        tx
+                    };
                     let mut jobs = JoinSet::new();
                     while let Some((key, url)) = queue.recv().await {
                         if out.is_closed() {
@@ -65,12 +93,18 @@ impl Loader {
                             jobs.join_next().await;
                         }
                         let (client, ctx, out) = (client.clone(), ctx.clone(), out.clone());
+                        #[cfg(target_os = "macos")]
+                        let completed = completed.clone();
                         jobs.spawn(async move {
                             let image = tokio::select! {
                                 biased;
                                 _=out.closed()=>return,
                                 result=fetch(client,url)=>result,
                             };
+                            #[cfg(target_os = "macos")]
+                            if image.as_ref().is_ok_and(|img| img.pixels.len() >= MIB / 4) {
+                                let _ = completed.try_send(());
+                            }
                             if out.send((key, image)).await.is_ok() {
                                 ctx.request_repaint();
                             }

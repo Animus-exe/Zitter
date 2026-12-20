@@ -27,7 +27,7 @@ const excluded = articleSelector + ',' + quoteSelector +
   '[data-testid="AdBehaviorWrapper"],[data-testid="tweetText"],[data-testid="UserCell"],[data-testid="trend"]';
 const exact = raw => {
   const s = raw.trim().replace(/\s+/g,' ');
-  if (/^show new (?:posts|tweets)$/i.test(s)) return 0;
+  if (/^show (?:posts|new (?:posts|tweets))$/i.test(s)) return 0;
   const m = s.match(/^show ([1-9]\d{0,3}|[1-9],\d{3}) (?:new )?(?:post|tweet)(s?)$/i);
   if (!m) return null;
   const n = Number(m[1].replace(',',''));
@@ -51,12 +51,19 @@ for (const node of column.querySelectorAll('button,[role="button"]')) {
 }
 if (candidates.length > 1) return 'mismatch';
 if (!candidates.length && !request.known) return 'none';
-const row = Array.from(column.querySelectorAll(articleSelector)).find(el =>
-  onScreen(el) && topLevelPost(el) && !transition?.previous.has(el));
+// As in the full Home reader, a layout wrapper with role=article
+// can precede the actual post. Pin the row that owns the byline.
+let row, byline;
+for (const el of column.querySelectorAll(articleSelector)) {
+  if (!onScreen(el) || !topLevelPost(el) || transition?.previous.has(el)) continue;
+  const meta = postByline(el);
+  if (!meta?.status?.[2]) continue;
+  row = el;
+  byline = meta;
+  break;
+}
 if (!row) return 'waiting';
-const byline = postByline(row);
-const first = byline?.status?.[2];
-if (!first) return 'waiting';
+const first = byline.status[2];
 if (!candidates.length) {
   // A streamed row or ambiguous header gets the regular snapshot. A
   // matching ID alone must never vouch for the author of another post.

@@ -1,4 +1,4 @@
-//! Bundled images are pinned. Each active session shares one on-demand
+//! Bundled images are decoded on first use. Each session shares one on-demand
 //! loader. Remote images and cooldowns are never written to disk.
 mod cache;
 mod loader;
@@ -19,6 +19,25 @@ const CONCURRENCY: usize = 3;
 const AVATARS: &str = "https://pbs.twimg.com/profile_images/";
 const CARD_PATHS: [&str; 3] = ["/card_img/", "/card/", "/semantic_core_img/"];
 
+// Keep demo artwork compressed until a view actually asks for it. Returning
+// embedded bytes also lets a preview resolve a local key without a network fetch.
+fn bundled_bytes(key: &str) -> Option<&'static [u8]> {
+    Some(match key {
+        "terrain" => include_bytes!("../assets/avatar-0.jpg"),
+        "eliparker" => include_bytes!("../assets/avatar-1.jpg"),
+        "noralin" => include_bytes!("../assets/avatar-2.jpg"),
+        "marcusbuilds" => include_bytes!("../assets/avatar-3.jpg"),
+        "offlinehours" => include_bytes!("../assets/avatar-4.jpg"),
+        "ashashah" => include_bytes!("../assets/avatar-5.jpg"),
+        "byteclub" => include_bytes!("../assets/avatar-6.jpg"),
+        "studio" => include_bytes!("../assets/avatar-7.jpg"),
+        "me" => include_bytes!("../assets/avatar-8.jpg"),
+        "dusk" => include_bytes!("../assets/dusk.jpg"),
+        "walk" => include_bytes!("../assets/walk.jpg"),
+        _ => return None,
+    })
+}
+
 #[derive(Default)]
 pub struct Media {
     bundled: HashMap<String, TextureHandle>,
@@ -28,18 +47,41 @@ pub struct Media {
     backoff: Backoff,
     loader: Option<Loader>,
     last_frame: Option<u64>,
+    // Only enabled for local checks. Keep counts across texture evictions
+    // without keeping the textures, URLs or account identifiers alive.
+    checked_avatars: Option<HashSet<eframe::egui::Id>>,
+    avatars_changed: bool,
 }
 
 impl Media {
-    pub fn clear_remote(&mut self) {
+    pub(super) fn check_avatars(&mut self) {
+        self.checked_avatars = Some(HashSet::new());
+    }
+
+    pub(super) fn decoded_avatar(&self, source: &str) -> bool {
+        self.checked_avatars
+            .as_ref()
+            .is_some_and(|seen| seen.contains(&eframe::egui::Id::new(cache_key(source))))
+    }
+
+    pub(super) fn take_avatar_changes(&mut self) -> bool {
+        std::mem::take(&mut self.avatars_changed)
+    }
+
+    pub fn clear_session(&mut self) {
+        self.avatars_changed = false;
         // Dropping both channels cancels outstanding transfers. No previous
         // results can enter the new session, even for an identical URL.
         self.loader = None;
         self.pending.clear();
+        self.bundled.clear();
         self.remote = Default::default();
         self.avatars = Default::default();
         self.backoff.clear_session();
         self.last_frame = None;
+        if let Some(seen) = &mut self.checked_avatars {
+            seen.clear();
+        }
     }
 
     pub fn keep(&mut self, key: &str, texture: TextureHandle) {
@@ -81,6 +123,13 @@ impl Media {
                     let large = image.pixels.len() >= MIB / 4;
                     let texture = ctx.load_texture("X media", image, TextureOptions::LINEAR);
                     if key.starts_with(AVATARS) {
+                        if let Some(seen) = &mut self.checked_avatars
+                            && seen.len() < 2048
+                            && seen.insert(eframe::egui::Id::new(&key))
+                        {
+                            self.avatars_changed = true;
+                            eprintln!("Zitter check | Avatar textures decoded {}", seen.len());
+                        }
                         self.avatars.insert(key, texture);
                     } else {
                         self.remote.insert(key, texture);
@@ -92,7 +141,12 @@ impl Media {
                         break;
                     }
                 }
-                Err(reason) => self.backoff.failed(key, reason, Instant::now()),
+                Err(reason) => {
+                    if self.checked_avatars.is_some() && key.starts_with(AVATARS) {
+                        eprintln!("Zitter check | Avatar transfer failed: {reason:?}");
+                    }
+                    self.backoff.failed(key, reason, Instant::now());
+                }
             }
         }
     }
@@ -112,6 +166,10 @@ impl Media {
         if let Some(texture) = self.bundled.get(source) {
             return Some(texture.clone());
         }
+        if let Some(bytes) = bundled_bytes(source) {
+            self.insert(ctx, source, bytes);
+            return self.bundled.get(source).cloned();
+        }
         if source.len() > 2048 {
             return None;
         }
@@ -120,6 +178,16 @@ impl Media {
             self.avatars.get(key)
         } else {
             self.remote.get(key)
+        }
+    }
+
+    /// Use a spare slot for a nearby byline. Never queue past the current
+    /// viewport or take the last slot needed by a visible image.
+    pub(super) fn prepare_avatar(&mut self, ctx: &Context, source: Option<&str>) {
+        if let Some(url) = source.filter(|url| url.starts_with(AVATARS))
+            && self.pending.len() < CONCURRENCY - 1
+        {
+            self.get(ctx, url);
         }
     }
 
@@ -257,6 +325,11 @@ fn decode(bytes: &[u8], edge: u32) -> Option<ColorImage> {
         image = image.thumbnail(edge, edge);
     }
     let size = [image.width() as usize, image.height() as usize];
+    // JPEGs are usually RGB already. Avoid a second full-size conversion
+    // buffer between the decoded pixels and egui's opaque texture.
+    if let Some(rgb) = image.as_rgb8() {
+        return Some(ColorImage::from_rgb(size, rgb.as_raw()));
+    }
     Some(ColorImage::from_rgba_unmultiplied(
         size,
         &image.into_rgba8(),
@@ -350,6 +423,29 @@ mod tests {
     }
 
     #[test]
+    fn bundled_textures_load_once_on_demand_and_leave_with_the_session() {
+        let mut media = Media::default();
+        let ctx = Context::default();
+        assert!(
+            media
+                .cached(&ctx, "https://pbs.twimg.com/media/123")
+                .is_none()
+        );
+        assert!(media.bundled.is_empty());
+        let photo = media.cached(&ctx, "dusk").unwrap();
+        assert_eq!(photo.size(), [1440, 614]);
+        assert_eq!(media.get(&ctx, "dusk").unwrap().id(), photo.id());
+        assert_eq!(media.bundled.len(), 1);
+        assert_eq!(media.get(&ctx, "terrain").unwrap().size(), [128, 128]);
+        assert_eq!(media.bundled.len(), 2);
+        assert!(media.loader.is_none() && media.pending.is_empty());
+        media.clear_session();
+        assert!(media.bundled.is_empty());
+        assert_ne!(media.cached(&ctx, "dusk").unwrap().id(), photo.id());
+        assert!(media.loader.is_none());
+    }
+
+    #[test]
     fn demo_and_failed_lookups_do_not_start_network_work() {
         let mut media = Media::default();
         let ctx = Context::default();
@@ -381,7 +477,7 @@ mod tests {
         let _ = ctx.run(Default::default(), |_| {});
         assert_eq!(media.get(&ctx, image).unwrap().size(), [200, 100]);
         assert!(incoming.is_empty());
-        media.clear_remote();
+        media.clear_session();
         assert!(media.cached(&ctx, image).is_none());
     }
 
@@ -402,6 +498,34 @@ mod tests {
         let large = "https://pbs.twimg.com/profile_images/123/test_400x400.png";
         assert_eq!(media.cached(&ctx, large).unwrap().size(), [20, 20]);
         assert!(media.pending.is_empty() && incoming.try_recv().is_err());
+    }
+
+    #[test]
+    fn preparing_byline_photos_reserves_capacity_for_visible_media() {
+        let (mut media, mut incoming, out) = fake();
+        let ctx = Context::default();
+        media.check_avatars();
+        let first = "https://pbs.twimg.com/profile_images/1/a.jpg";
+        for source in [
+            first,
+            first,
+            "https://pbs.twimg.com/profile_images/2/b.jpg",
+            "https://pbs.twimg.com/profile_images/3/c.jpg",
+        ] {
+            media.prepare_avatar(&ctx, Some(source));
+        }
+        assert_eq!(media.pending.len(), CONCURRENCY - 1);
+        media.get(&ctx, "https://pbs.twimg.com/media/photo");
+        assert_eq!(media.pending.len(), CONCURRENCY);
+        let (key, _) = incoming.try_recv().unwrap();
+        assert!(!media.decoded_avatar(first));
+        out.try_send((key, Ok(decode(&png(20, 20), 160).unwrap())))
+            .unwrap();
+        let _ = ctx.run(Default::default(), |_| {});
+        assert!(media.get(&ctx, first).is_some());
+        assert!(media.decoded_avatar(first));
+        media.clear_session();
+        assert!(!media.decoded_avatar(first));
     }
 
     #[test]
@@ -454,7 +578,7 @@ mod tests {
         assert_eq!(media.pending.len(), CONCURRENCY);
         assert_eq!(incoming.len(), CONCURRENCY);
         let (key, _) = incoming.try_recv().unwrap();
-        media.clear_remote();
+        media.clear_session();
         assert!(out.try_send((key, Err(Failure::Temporary))).is_err());
         assert!(media.pending.is_empty() && media.loader.is_none());
     }

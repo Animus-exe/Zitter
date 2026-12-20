@@ -1,4 +1,4 @@
-//! Verify both Home tabs and quoted cards against an ephemeral, CSP-restricted offline document.
+//! Verify Home tabs, update signals and quoted cards against an ephemeral, CSP-restricted offline document.
 #[cfg(all(target_os = "macos", debug_assertions))]
 #[path = "../src/webkit.rs"]
 #[allow(dead_code)]
@@ -52,11 +52,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             const other=()=>__OTHER__;
             const select=()=>__SELECT__;
             const reverse=()=>__REVERSE__;
+            const reveal=()=>__REVEAL__;
+            let reveals=0;
             document.addEventListener('click',event=>{
                 event.preventDefault();event.stopImmediatePropagation();
+                if(event.target===update) { reveals++; return; }
                 presses++;
                 for (const node of [you,following]) node.setAttribute('aria-selected',String(node===event.target));
             },true);
+            const observe=()=>__OBSERVE__;
+            const update=document.createElement('button');
+            update.textContent='Show posts';
+            old.append(update);
+            if (observe()!=='unchanged') return 'post content mistaken for an update';
+            old.before(update);
+            update.textContent='Show more';
+            if (observe()!=='unchanged') return 'unrelated header button';
+            for (const [label,expected] of [
+                ['Show posts','available:0'],['Show new posts','available:0'],
+                ['Show 1 post','available:1'],['Show 24 new posts','available:24']
+            ]) {
+                update.textContent=label;
+                const result=observe();
+                if (result!==expected || presses || reveals) return 'update signal: '+label+' ('+result+')';
+            }
+            const wrapper=document.createElement('div');
+            wrapper.setAttribute('role','article');
+            old.before(wrapper);
+            wrapper.append(old);
+            update.textContent='Show 35 posts';
+            if(observe()!=='available:35'||reveals) return 'real byline inside a layout wrapper';
+            if(reveal()!=='revealed'||reveals!==1||presses) return 'reveal with wrapped post';
+            if(reveal()!=='mismatch'||reveals!==1) return 'replayed reveal';
+            if(observe()!=='available:35') return 'recheck wrapped post';
+            const replacement=old.cloneNode(true);
+            old.replaceWith(replacement);
+            if(reveal()!=='mismatch'||reveals!==1) return 'replaced post inherited a reveal';
+            replacement.replaceWith(old);
+            update.remove();
+            if (observe()!=='unchanged') return 'stale update signal';
+            wrapper.replaceWith(old);
             const initial=snap();
             if(initial?.home_tab!=='For you'||initial?.posts?.length!==1) return 'initial timeline';
             const first=initial.posts[0];
@@ -91,6 +126,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })()
         "#;
         Ok(code
+            .replace(
+                "__OBSERVE__",
+                &Tab::ForYou.updates_since("reader", "7", Some(("101", "source")))?,
+            )
+            .replace("__REVEAL__", &Tab::ForYou.updates("reader", "7", Some(35))?)
             .replace("__SNAPSHOT__", SNAPSHOT)
             .replace("__OTHER__", &Tab::Following.selection("reader", "8")?)
             .replace("__SELECT__", &Tab::Following.selection("reader", "7")?)
@@ -136,7 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |cc| {
             let web = webkit::Surface::new(cc)?;
             web.stage();
-            web.load_fixture(FIXTURE);
+            web.load_home_fixture(FIXTURE);
             Ok(Box::new(Check {
                 web,
                 checks: Some(checks),
@@ -152,6 +192,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if status != "ok" {
         return Err(format!("Offline timeline guard failed at {status}.").into());
     }
-    println!("Home selection, stale-list rejection and isolated quote cards passed offline.");
+    println!(
+        "Home selection, new-post signals, stale-list rejection and isolated quote cards passed offline."
+    );
     Ok(())
 }

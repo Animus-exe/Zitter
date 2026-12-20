@@ -96,11 +96,17 @@ pub const SNAPSHOT: &str = concat!(
   const {handle, user} = identity;
   if (tab?.[2] === 'likes' && handle.toLowerCase() !== tab[1].toLowerCase()) return 'null';
 
-  const inView = el => {
-    if (!el || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
+  const inView = (el, decoration = false, portraitRow = null) => {
+    if (!el || el.closest(decoration === true ? '[hidden],[inert]' : '[hidden],[inert],[aria-hidden="true"]')) return false;
     const r = el.getBoundingClientRect();
-    return r.width && r.height && r.right > 0 && r.bottom > 0 &&
-        r.top < innerHeight && r.left < innerWidth;
+    if (!r.width || !r.height || r.right <= 0 || r.left >= innerWidth) return false;
+    if (r.bottom > 0 && r.top < innerHeight) return true;
+    // Page Down can cut through a tall post. Only its author-bound
+    // artwork may cross the vertical edge, within the same visible card.
+    if (!portraitRow || !decoration || !visible(portraitRow)) return false;
+    const card = portraitRow.getBoundingClientRect();
+    return r.top >= card.top - 1 && r.bottom <= card.bottom + 1 &&
+      r.left >= card.left - 1 && r.right <= card.right + 1;
   };
   const visible = el => {
     if (!inView(el)) return false;
@@ -110,22 +116,25 @@ pub const SNAPSHOT: &str = concat!(
   const one = (root, selector) => root && root.querySelector(selector);
   const localPath = a => a && a.origin === location.origin ? a.pathname : '';
 
-  const image = (img, dir) => {
+  const image = (img, dir, decoration = false, portraitRow = null) => {
     const src = img?.currentSrc || img?.src || '';
     if (src.length > 2048 || !src.startsWith('https://pbs.twimg.com/' + dir + '/')) return null;
-    if (visible(img)) return src;
+    const shownImage = el => decoration === true ? inView(el, true, portraitRow)
+      && getComputedStyle(el).visibility === 'visible' && getComputedStyle(el).opacity !== '0' : visible(el);
+    if (shownImage(img) && !decoration) return src;
     // X can paint a photo, avatar or card behind a transparent accessibility
     // image. Use only that image's src, corroborated by the same visible
     // artwork in the same bounds. Never extract a URL from arbitrary CSS.
-    if (!['media','profile_images','profile_banners','card_img','card','semantic_core_img'].includes(dir) || !inView(img) ||
+    if (!['media','profile_images','profile_banners','card_img','card','semantic_core_img'].includes(dir) || !inView(img, decoration, portraitRow) ||
         getComputedStyle(img).visibility !== 'visible') return null;
     for (let el = img.parentElement; el; el = el.parentElement) {
       const s = getComputedStyle(el);
       if (s.opacity === '0' || s.visibility !== 'visible') return null;
     }
+    if (shownImage(img)) return src;
     const bounds = img.getBoundingClientRect();
     for (const paint of [img.previousElementSibling, img.nextElementSibling, img.parentElement]) {
-      if (!visible(paint)) continue;
+      if (!shownImage(paint)) continue;
       const background = getComputedStyle(paint).backgroundImage;
       if (background !== 'url("' + src + '")' && background !== 'url(' + src + ')') continue;
       const rect = paint.getBoundingClientRect();
@@ -200,106 +209,112 @@ pub const SNAPSHOT: &str = concat!(
   const posts = [], ancestors = [];
   for (const row of thread ? thread.rows.keys() : (feed?.root || column).querySelectorAll(articleSelector)) {
     if (posts.length >= 24) break;
-    if (!thread && (!visible(row) || !topLevelPost(row))) continue;
-    // aria-selected often changes one render before React removes the
-    // outgoing list. Never import those articles into the other timeline.
-    if (transition && transition.previous.has(row)) continue;
-    const meta = thread ? thread.rows.get(row) : postByline(row, route, label);
-    if (!meta) continue;
-    if (feed && !feed.article(row, meta)) continue;
-    const {own, find, test, header, content, time, link, status, created, by, handle: author} = meta;
-    if (!link) {
-      if (!route?.[2] || route[1].toLowerCase() !== author.toLowerCase() ||
-          !(meta.expanded || standalonePost(row, meta))) continue;
-    }
-    const button = re => Array.from(row.querySelectorAll('button[aria-label],[role="button"][aria-label]'))
-      .find(el => own(el) && re.test(el.getAttribute('aria-label').trim()));
-    const controls = Array.from(row.querySelectorAll('button,[role="button"]'))
-      .filter(el => own(el) && !row.contains(el.closest('div[lang],[data-testid="tweetText"]')));
-    const hearts = controls.filter(el => heartState(el) !== null);
-    const marks = controls.filter(visible).map(bookmarkState).filter(state => state !== null);
-    const bookmarked = marks.length === 1 && typeof marks[0] === 'boolean' ? marks[0] : null;
-    const heart = hearts.length === 1 ? hearts[0] : null;
-    const like = heart && heartState(heart) === false ? heart : null;
-    const unlike = heart && heartState(heart) === true ? heart : null;
-    if (tab?.[2] === 'likes' && hearts.length && !unlike) continue;
-    const repostControls = controls.filter(el => repostState(el) !== null);
-    const repost = repostControls.length === 1 ? repostControls[0] : null;
-    const retweet = repost && repostState(repost) === false ? repost : null;
-    const undo = repost && repostState(repost) === true ? repost : null;
-    const count = node => {
-      if (!node) return '';
-      const text = node.getAttribute('aria-label') || '';
-      return (/^\s*\d/.test(text) ? text.slice(0, 80) : label(node, 40));
-    };
-    // Only trust the control for this post. An analytics URL in the author's
-    // text or in a quoted card isn't a counter for the surrounding article.
-    const analytics = Array.from(row.querySelectorAll('a[href*="/analytics"]')).find(a => {
-      if (!own(a) || !visible(a) || a.closest('[data-testid="tweetText"],div[lang]') ||
-          !a.href.startsWith('https://x.com/')) return false;
-      const target = localPath(a).match(/^\/([a-z0-9_]{1,15})\/status\/([1-9]\d{0,19})\/analytics$/i);
-      if (!target || target[2] !== (status || route)[2] ||
-          (target[1] !== 'i' && target[1].toLowerCase() !== author.toLowerCase())) return false;
-      for (let el = a.parentElement; el && el !== row; el = el.parentElement) {
-        if (getComputedStyle(el).opacity === '0') return false;
+    // X recycles Home rows while scrolling. Isolate a broken card from
+    // the rest of the feed. Owner, tab and navigation checks stay outside.
+    try {
+      if (!thread && (!visible(row) || !topLevelPost(row))) continue;
+      // aria-selected often changes one render before React removes the
+      // outgoing list. Never import those articles into the other timeline.
+      if (transition && transition.previous.has(row)) continue;
+      const meta = thread ? thread.rows.get(row) : postByline(row, route, label);
+      if (!meta) continue;
+      if (feed && !feed.article(row, meta)) continue;
+      const {own, find, test, header, content, time, link, status, created, by, handle: author} = meta;
+      if (!link) {
+        if (!route?.[2] || route[1].toLowerCase() !== author.toLowerCase() ||
+            !(meta.expanded || standalonePost(row, meta))) continue;
       }
-      return true;
-    });
-    // A recycled row can have a hidden placeholder before the actual
-    // player. X also mounts video thumbnails before creating a video node.
-    const players = Array.from(row.querySelectorAll(
-      '[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="videoPlayerContainer"],video,' +
-      '[aria-label="Video player" i],[aria-label="Video" i],[aria-roledescription="video" i],' +
-      'button[aria-label="Play video" i],[role="button"][aria-label="Play video" i],' +
-      'img[src^="https://pbs.twimg.com/ext_tw_video_thumb/"],img[src^="https://pbs.twimg.com/amplify_video_thumb/"],' +
-      'img[src^="https://pbs.twimg.com/tweet_video_thumb/"]'
-    )).filter(el => own(el) && !content?.contains(el) && !el.closest('form,[contenteditable="true"]') && visible(el));
-    let video = null;
-    if (players.length) {
-      const node = players.find(el => el.matches('video'));
-      const thumbnail = players.find(el => el.matches('img')) || one(players[0], 'img');
-      const preview = node?.poster || thumbnail?.currentSrc || thumbnail?.src || '';
-      // Never return a stream URL, a blob, or an arbitrary external resource.
-      video = {
-        poster: preview.length <= 2048 && preview.startsWith('https://pbs.twimg.com/') ? preview : null,
-        gif: !!test('gifBadge') || preview.startsWith('https://pbs.twimg.com/tweet_video_thumb/')
+      const button = re => Array.from(row.querySelectorAll('button[aria-label],[role="button"][aria-label]'))
+        .find(el => own(el) && re.test(el.getAttribute('aria-label').trim()));
+      const controls = Array.from(row.querySelectorAll('button,[role="button"]'))
+        .filter(el => own(el) && !row.contains(el.closest('div[lang],[data-testid="tweetText"]')));
+      const hearts = controls.filter(el => heartState(el) !== null);
+      const marks = controls.filter(visible).map(bookmarkState).filter(state => state !== null);
+      const bookmarked = marks.length === 1 && typeof marks[0] === 'boolean' ? marks[0] : null;
+      const heart = hearts.length === 1 ? hearts[0] : null;
+      const like = heart && heartState(heart) === false ? heart : null;
+      const unlike = heart && heartState(heart) === true ? heart : null;
+      if (tab?.[2] === 'likes' && hearts.length && !unlike) continue;
+      const repostControls = controls.filter(el => repostState(el) !== null);
+      const repost = repostControls.length === 1 ? repostControls[0] : null;
+      const retweet = repost && repostState(repost) === false ? repost : null;
+      const undo = repost && repostState(repost) === true ? repost : null;
+      const count = node => {
+        if (!node) return '';
+        const text = node.getAttribute('aria-label') || '';
+        return (/^\s*\d/.test(text) ? text.slice(0, 80) : label(node, 40));
       };
-    }
-    const photos = [];
-    for (const img of row.querySelectorAll('[data-testid="tweetPhoto"] img,img[src^="https://pbs.twimg.com/media/"]')) {
-      if (!own(img) || content?.contains(img) || header?.contains(img) || players.some(el => el.contains(img)) ||
-          img.closest('video,form,[contenteditable],[data-testid="videoPlayer"],[data-testid="videoComponent"],' +
-            '[data-testid="videoPlayerContainer"],[data-testid^="card.layout"],[data-testid="replyingTo"]')) continue;
-      const anchor = img.closest('a[href]');
-      if (anchor) {
-        const target = localPath(anchor).match(/^\/(\w{1,15})\/status\/([1-9]\d{0,19})(?:\/photo\/[1-4])?\/?$/i);
-        if (!target || anchor.username || anchor.password || target[2] !== (status || route)?.[2] ||
-            (target[1] !== 'i' && target[1].toLowerCase() !== author.toLowerCase())) continue;
+      // Only trust the control for this post. An analytics URL in the author's
+      // text or in a quoted card isn't a counter for the surrounding article.
+      const analytics = Array.from(row.querySelectorAll('a[href*="/analytics"]')).find(a => {
+        if (!own(a) || !visible(a) || a.closest('[data-testid="tweetText"],div[lang]') ||
+            !a.href.startsWith('https://x.com/')) return false;
+        const target = localPath(a).match(/^\/([a-z0-9_]{1,15})\/status\/([1-9]\d{0,19})\/analytics$/i);
+        if (!target || target[2] !== (status || route)[2] ||
+            (target[1] !== 'i' && target[1].toLowerCase() !== author.toLowerCase())) return false;
+        for (let el = a.parentElement; el && el !== row; el = el.parentElement) {
+          if (getComputedStyle(el).opacity === '0') return false;
+        }
+        return true;
+      });
+      // A recycled row can have a hidden placeholder before the actual
+      // player. X also mounts video thumbnails before creating a video node.
+      const players = Array.from(row.querySelectorAll(
+        '[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="videoPlayerContainer"],video,' +
+        '[aria-label="Video player" i],[aria-label="Video" i],[aria-roledescription="video" i],' +
+        'button[aria-label="Play video" i],[role="button"][aria-label="Play video" i],' +
+        'img[src^="https://pbs.twimg.com/ext_tw_video_thumb/"],img[src^="https://pbs.twimg.com/amplify_video_thumb/"],' +
+        'img[src^="https://pbs.twimg.com/tweet_video_thumb/"]'
+      )).filter(el => own(el) && !content?.contains(el) && !el.closest('form,[contenteditable="true"]') && visible(el));
+      let video = null;
+      if (players.length) {
+        const node = players.find(el => el.matches('video'));
+        const thumbnail = players.find(el => el.matches('img')) || one(players[0], 'img');
+        const preview = node?.poster || thumbnail?.currentSrc || thumbnail?.src || '';
+        // Never return a stream URL, a blob, or an arbitrary external resource.
+        video = {
+          poster: preview.length <= 2048 && preview.startsWith('https://pbs.twimg.com/') ? preview : null,
+          gif: !!test('gifBadge') || preview.startsWith('https://pbs.twimg.com/tweet_video_thumb/')
+        };
       }
-      addPhoto(photos, img, image(img, 'media'));
-      if (photos.length >= 4) break;
+      const photos = [];
+      for (const img of row.querySelectorAll('[data-testid="tweetPhoto"] img,img[src^="https://pbs.twimg.com/media/"]')) {
+        if (!own(img) || content?.contains(img) || header?.contains(img) || players.some(el => el.contains(img)) ||
+            img.closest('video,form,[contenteditable],[data-testid="videoPlayer"],[data-testid="videoComponent"],' +
+              '[data-testid="videoPlayerContainer"],[data-testid^="card.layout"],[data-testid="replyingTo"]')) continue;
+        const anchor = img.closest('a[href]');
+        if (anchor) {
+          const target = localPath(anchor).match(/^\/(\w{1,15})\/status\/([1-9]\d{0,19})(?:\/photo\/[1-4])?\/?$/i);
+          if (!target || anchor.username || anchor.password || target[2] !== (status || route)?.[2] ||
+              (target[1] !== 'i' && target[1].toLowerCase() !== author.toLowerCase())) continue;
+        }
+        addPhoto(photos, img, image(img, 'media'));
+        if (photos.length >= 4) break;
+      }
+      const context = label(test('socialContext')).match(/^(.+) reposted$/i);
+      if (tab?.[2] === 'media' && !photos.length && !video) continue;
+      // A conversation has already checked the parent link, marker, ownership
+      // and scope. Never fall back to an arbitrary link from a rejected marker.
+      const parent = !thread && localPath(one(test('replyingTo'), 'a[href*="/status/"]')).match(profile);
+      const output = meta.ancestor ? ancestors : posts;
+      const quote = quotedPost(row, meta);
+      const link_card = !quote && !photos.length && !video ? readLinkCard(row, meta) : undefined;
+      const more = postDisclosure(row, meta);
+      output.push({
+        id: status ? status[2] : null, detail: !link, created_at: created, ...readPostBody(meta, more),
+        truncated: !!more || undefined,
+        author: { id: '', handle: author, name: name(by, author), verified: verified(header || by, author),
+          avatar: bylinePortrait(row, author, own, path === '/home') },
+        bookmarked, liked: unlike ? true : like ? false : null, reposted: undo ? true : retweet ? false : null,
+        replies: replyTotal(meta, controls, count), reposts: count(undo || retweet), likes: count(unlike || like),
+        views: analytics ? count(analytics) : null,
+        quote, link_card, photos, video, reposted_by: context ? context[1] : null,
+        reply_to: meta.replyTo || parent?.[2] || null,
+        parent_offscreen: meta.parentOffscreen || undefined
+      });
+    } catch (error) {
+      if (path !== '/home') throw error;
     }
-    const context = label(test('socialContext')).match(/^(.+) reposted$/i);
-    if (tab?.[2] === 'media' && !photos.length && !video) continue;
-    // A conversation has already checked the parent link, marker, ownership
-    // and scope. Never fall back to an arbitrary link from a rejected marker.
-    const parent = !thread && localPath(one(test('replyingTo'), 'a[href*="/status/"]')).match(profile);
-    const output = meta.ancestor ? ancestors : posts;
-    const quote = quotedPost(row, meta);
-    const link_card = !quote && !photos.length && !video ? readLinkCard(row, meta) : undefined;
-    const more = postDisclosure(row, meta);
-    output.push({
-      id: status ? status[2] : null, detail: !link, created_at: created, ...readPostBody(meta, more),
-      truncated: !!more || undefined,
-      author: { id: '', handle: author, name: name(by, author), verified: verified(header || by, author),
-        avatar: image(find('img[src*="/profile_images/"]'), 'profile_images') },
-      bookmarked, liked: unlike ? true : like ? false : null, reposted: undo ? true : retweet ? false : null,
-      replies: replyTotal(meta, controls, count), reposts: count(undo || retweet), likes: count(unlike || like),
-      views: analytics ? count(analytics) : null,
-      quote, link_card, photos, video, reposted_by: context ? context[1] : null,
-      reply_to: meta.replyTo || parent?.[2] || null,
-      parent_offscreen: meta.parentOffscreen || undefined
-    });
   }
   if (overlays.length && !thread?.paged && !posts.some(p => (p.id === route[2] || p.detail) &&
       (route[1] === 'i' || p.author.handle.toLowerCase() === route[1].toLowerCase()))) return 'null';

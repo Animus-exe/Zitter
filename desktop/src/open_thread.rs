@@ -87,9 +87,11 @@ impl App {
         self.end_pane();
         let now = Instant::now();
         self.x.pages.active = Some(Read {
+            batch: None,
+            waited_for_portraits: false,
             target: Pane::Thread { id, append: true },
             position: View::Thread,
-            advance_from: None,
+            after: AfterPage::Stay,
             stage: Stage::Opening(Opening {
                 ticket,
                 samples: 0,

@@ -479,6 +479,33 @@ impl App {
     }
 
     pub(super) fn sync_video(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        self.update_player(ctx, frame);
+        // Selection has a layout frame before resolution. Resume here so
+        // the first playback request reaches WebKit after the resume.
+        if let Some(home) = self.x.pages.home.as_ref().or(self.x.surface.as_ref()) {
+            let uses_home = self.inline_video.as_ref().is_some_and(|clip| {
+                !matches!(clip.state, State::Native(_))
+                    && clip.source(self).is_some_and(|web| std::ptr::eq(web, home))
+            });
+            let reading = self.signed_in() && self.x.pane.is_none();
+            home.suspend_home_media(reading && !uses_home);
+            if reading {
+                // Keep the live source mounted while a control, playback,
+                // or an opted-in new-post watcher needs a visible document.
+                let needed = uses_home
+                    || self.home_paging()
+                    || self.x.updates.refreshing()
+                    || self.heart_in_flight()
+                    || self.sharing_in_flight()
+                    || self.follow_in_flight()
+                    || self.manual.editor.is_some()
+                    || (self.store.data.check_home && self.x.pages.can_replace_home());
+                home.idle_home(ctx, needed);
+            }
+        }
+    }
+
+    fn update_player(&mut self, ctx: &Context, frame: &eframe::Frame) {
         self.gif.finish(self.view);
         if !self.can_interact()
             || self.x.updates.switching_tabs()

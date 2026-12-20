@@ -3959,7 +3959,7 @@ dependencies = [
 
 [[package]]
 name = "zitter"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -3988,7 +3988,7 @@ dependencies = [
 
 [[package]]
 name = "zitter-api"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",

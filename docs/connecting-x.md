@@ -1,12 +1,12 @@
 # Using Zitter on Mac
 
-**Zitter 0.30.3 · Mac build 76**
+**Zitter 0.30.4 · Mac build 100**
 
 [Sign in](#sign-in) · [Read and search](#read-and-search) · [Chat](#chat) · [Post and reply](#publish-a-text-post-or-reply) · [Set up alerts](#desktop-notifications) · [Storage and privacy](#storage-and-privacy)
 
 You’ll see X’s own forms during sign-in, password recovery and verification. Once you’re signed in, you read and write in Zitter’s native interface. Behind the scenes, Zitter uses your Mac’s built-in WebKit to load X and carry out the actions you choose.
 
-**Account risk.** [X’s automation rules](https://help.x.com/en/rules-and-policies/x-automation) prohibit non-API automation, including website scripting, and prohibit automated likes. Violations can lead to **permanent account suspension**. Zitter’s unofficial scripts carry that risk even when you initiate each action manually. This build is not ready for production. Choose **Not now** and then **Explore the offline demo** to evaluate it without a real login. See [release considerations](../README.md#before-a-public-release).
+**Account risk.** [X’s automation rules](https://help.x.com/en/rules-and-policies/x-automation) prohibit non-API automation, including website scripting, and prohibit automated likes. Violations can lead to **permanent account suspension**. Zitter’s unofficial scripts carry that risk even when you initiate each action manually. This build is not ready for production. Choose **Not now** and then **Explore the offline demo** to evaluate it without a real login. See [account access and privacy notes](../README.md#account-access-and-privacy).
 
 ## Sign in
 
@@ -68,11 +68,12 @@ Zitter remembers one login. When you reopen the app, it checks your handle and, 
 | Switch timelines | Choose **For you** or **Following**. Outside a text field, use **⌥⌘1** or **⌥⌘2**. Both are in the **Go** menu. |
 | Filter posts you’ve loaded | Open the filter menu and pick **As shown on X**, **Popular**, **Originals** or **Media**. Smart feeds match words or accounts locally. |
 | Load older posts | Scroll near the bottom or choose **Load older posts**. In the default order, press **J** once more on the last post. Holding the key won’t load page after page. |
+| Scroll Home with the keyboard | Use **Page Down** or **Page Up** outside a text field. On a compact Mac keyboard use **Fn + ↓** or **Fn + ↑**. |
 | Play or stop a clip | Select a post with a video or GIF and press **V**. |
 
 Switching tabs stops the current video or GIF. Repeating the shortcut for the active tab leaves playback and your position alone. You’ll keep seeing your current feed until Zitter verifies the new tab and receives posts for your account.
 
-Zitter usually reuses the open Home page. It may load Home once when you switch tabs after reading older posts or when the tab bar is missing on two consecutive checks with the window visible. Idle checks never reload Home.
+Zitter usually reuses the open Home page. Switching tabs usually works on that same page even after scrolling. Zitter can load Home once if a page is still loading, the original page is gone or the tab bar is missing on two consecutive checks with the window visible. Idle checks never reload Home.
 
 ### If Home looks incomplete
 
@@ -122,9 +123,11 @@ Select **Add emoji** in the Home composer or full editor to browse or search off
 
 ### Catch up on new posts
 
-Press **R** to refresh the active timeline. Turn on **Settings → Check for new posts on Home** to inspect the loaded page about every two minutes. Zitter waits while you’re typing, searching, using another view or reading older pages. It requires a focused window and the **As shown on X** filter. When no update button appears and the first post and author still match, Zitter can skip reading the rest of the feed. Each idle check reads at most one full snapshot, even if X is slow.
+Press **R** to refresh the active timeline. With **Settings → Check for new posts on Home** enabled, Zitter checks the loaded page once shortly after Home opens or refreshes, then about every two minutes. Zitter waits while you’re typing, searching, using another view or loading a page. After you page down, only an explicit new-post alert from X can trigger **Show posts**. Older rows never count as updates. It requires a focused window and the **As shown on X** filter. When no update button appears and the first post and author still match, Zitter can skip reading the rest of the feed. Each idle check reads at most one full snapshot, even if X is slow.
 
-When X offers new posts, Zitter keeps your reading position and displays a **New posts** button with a count when available. Select the button to see the updates. Zitter checks the same account and timeline before showing them. A changed button or an unverified response leaves the current posts in place.
+As you scroll down Home, Zitter starts loading older posts about one screen before the end. If the next batch stalls, scroll down again near the bottom to retry. You can also press **J** on the last post or use **Load older posts** or **Retry older posts** under the composer. The new rows appear below your current place.
+
+When Zitter detects new posts, the **Z** pulses and the button changes to **Show posts**. The button stays near the top as you scroll. Select it to see new posts without losing your draft. When X provides a count, the badge shows how many posts are waiting. X can deliver them in smaller batches. Zitter checks the same account and timeline before showing them. A changed button or an unverified response leaves the current posts in place.
 
 On Home, select **Home**, press **⌘1** or select the active timeline tab to return to the top and show any waiting posts. This clears the local search and sort without discarding your draft. With no updates waiting, returning to the top requires no page load.
 
@@ -271,7 +274,7 @@ To quote a post, turn on **Quote** and select the **quotation marks** beside the
 
 ### Follow or unfollow
 
-Enable **Follow**. Open a public profile and select **Follow** once. The button displays **Following** after X confirms. To stop following, enable **Unfollow** in Settings and select **Following → Unfollow** on the profile. If X requests another confirmation, select **Confirm** in the same row. Protected profiles, pending requests and controls Zitter cannot verify are unavailable.
+Enable **Follow** in Settings. Open a public profile by clicking a name in **Who to follow** or a post’s byline. You can also select a post with **J** or **K** and press **U**. Opening a profile never follows anyone. Select **Follow** in the profile header once. The button changes to **Following** after X confirms. To stop following, enable **Unfollow** in Settings and select **Following → Unfollow** on the profile. If X requests another confirmation, select **Confirm** in the same row. Protected profiles, pending requests and controls Zitter cannot verify are unavailable.
 
 ### Keep local and X bookmarks separate
 

@@ -28,11 +28,11 @@ if (request.step === 'inspect') {
   if (previous) return 'used';
   if (!same || !enabled(node)) return 'unavailable';
   if (!usable(node)) return 'offscreen';
-  globalThis[key] = {scope, phase:'ready', nodes:new WeakSet([info.title, node])};
+  globalThis[key] = {scope, phase:'ready', nodes:new WeakSet([info.title, info.identityLine || info.title, node])};
   return 'ready';
 }
 if (!sameReview) return 'mismatch';
-const sameHeader = previous.nodes.has(info.title) && previous.nodes.has(node);
+const sameHeader = previous.nodes.has(info.title) && previous.nodes.has(info.identityLine || info.title) && previous.nodes.has(node);
 if (request.step === 'activate' &&
     (previous.phase !== 'ready' || dialogs.length || !sameHeader || !same || !usable(node))) return 'mismatch';
 let confirm = null;

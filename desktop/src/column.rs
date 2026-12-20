@@ -181,6 +181,7 @@ struct Step {
 
 impl Cursor {
     pub(super) fn new(web: webkit::Surface) -> Self {
+        web.park_reader();
         Self {
             web,
             pending: None,
@@ -193,7 +194,11 @@ impl Cursor {
         if self.pending.is_some() || now >= self.expires {
             return false;
         }
-        self.pending = Some(Step::new(now, prior));
+        self.web.stage();
+        let mut step = Step::new(now, prior);
+        // Let WebKit paint the restored viewport before measuring its rows.
+        step.next = now + Duration::from_millis(100);
+        self.pending = Some(step);
         self.expires = now + IDLE;
         ctx.request_repaint();
         true
@@ -229,6 +234,7 @@ impl Cursor {
         });
         if result != Ok(Progress::Loading) {
             self.pending = None;
+            self.web.park_reader();
         }
         result
     }

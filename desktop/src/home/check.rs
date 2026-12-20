@@ -7,9 +7,10 @@ pub(super) enum Step {
     Select(Tab, String),
     AwaitTab(Tab),
     Probe(Tab, String),
+    ProbeButton(Tab, String),
     Idle,
     RevealSent,
-    AwaitPosts,
+    AwaitPosts(Option<webkit::HomeBatchFrame>),
     Read,
 }
 pub(super) enum Observed {
@@ -39,7 +40,7 @@ impl Step {
                 "X didn’t confirm {}. Your previous timeline is still here.",
                 tab.title()
             ),
-            Self::RevealSent | Self::AwaitPosts => {
+            Self::RevealSent | Self::AwaitPosts(_) => {
                 "X hasn’t shown new posts yet. Refresh Home to check again.".into()
             }
             _ => "X Home took too long. Check your connection and refresh again.".into(),
@@ -55,11 +56,13 @@ impl Step {
         owner: &Author,
     ) -> Result<Option<Observed>, String> {
         match self {
-            Self::Probe(tab, _) => {
+            Self::Probe(tab, _) | Self::ProbeButton(tab, _) => {
                 if let Some(count) = zitter_api::home::available(raw) {
                     return Ok(Some(Observed::Signal(*tab, count)));
                 }
-                if raw == "unchanged" {
+                // Below the first page, unseen rows can be older. Only a
+                // verified X button can advertise an update in that case.
+                if raw == "unchanged" || matches!(self, Self::ProbeButton(..)) {
                     return Ok(Some(Observed::Skipped));
                 }
                 *self = Self::Idle;
@@ -75,9 +78,9 @@ impl Step {
                 if raw != "revealed" {
                     return Err("The new-posts button changed. Refresh Home to check again.".into());
                 }
-                *self = Self::AwaitPosts;
+                *self = Self::AwaitPosts(None);
             }
-            Self::AwaitTab(_) | Self::AwaitPosts | Self::Idle | Self::Read => {
+            Self::AwaitTab(_) | Self::AwaitPosts(_) | Self::Idle | Self::Read => {
                 if let Ok(snapshot) = zitter_api::account::parse_snapshot(raw)
                     && snapshot.path == "/home"
                 {
@@ -87,7 +90,7 @@ impl Step {
                         Self::AwaitTab(tab) => {
                             snapshot.home_tab.as_deref().and_then(Tab::from_label) == Some(*tab)
                         }
-                        Self::AwaitPosts => new_prefix(&snapshot.posts, posts) > 0,
+                        Self::AwaitPosts(_) => new_prefix(&snapshot.posts, posts) > 0,
                         _ => true,
                     };
                     if !same_owner(owner, &snapshot.account)
@@ -116,6 +119,10 @@ pub(super) struct Check {
 }
 
 impl Check {
+    pub(super) fn revealed(&self) -> bool {
+        matches!(self.step, Step::AwaitPosts(_))
+    }
+
     fn load_home(parent: &eframe::Frame, source: &Surface) -> Result<Surface, String> {
         let web = source.companion(parent)?;
         web.stage();
@@ -173,6 +180,9 @@ impl Check {
     // Once the mounted tab may have changed, reconcile it on return.
     // Only a read may resume. An undelivered command must be discarded.
     pub(super) fn pause(&mut self) -> bool {
+        if let Step::AwaitPosts(batch) = &mut self.step {
+            *batch = None;
+        }
         if let Step::Select(tab, _) = &self.step {
             if self.reading.is_none() {
                 return false;
@@ -228,7 +238,6 @@ impl Check {
             self.sample_at = now
                 + Duration::from_millis(match self.step {
                     Step::Probe(..) => 0,
-                    Step::RevealSent => 300,
                     _ => 650,
                 });
             // Allow one paint interval for a late header. On a second
@@ -248,10 +257,22 @@ impl Check {
                 return Ok(Some(outcome));
             }
         }
+        // Only a confirmed, one-shot Show posts activation reaches this
+        // state. Let the virtualized list paint before accepting a batch.
+        // Dropping the step restores the compact frame on every exit.
+        if home
+            && let Step::AwaitPosts(batch @ None) = &mut self.step
+            && let Some(frame) = web.expand_home_batch()
+        {
+            *batch = Some(frame);
+            self.sample_at = now + Duration::from_millis(650);
+        }
         if home && self.sample_at <= now {
             let script = match &self.step {
-                Step::Select(_, script) | Step::Probe(_, script) => script,
-                Step::Read | Step::AwaitPosts | Step::AwaitTab(_) | Step::Idle => {
+                Step::Select(_, script) | Step::Probe(_, script) | Step::ProbeButton(_, script) => {
+                    script
+                }
+                Step::Read | Step::AwaitPosts(_) | Step::AwaitTab(_) | Step::Idle => {
                     zitter_api::account::SNAPSHOT
                 }
                 Step::RevealSent => return Err("Refresh Home to check for new posts.".into()),
@@ -316,7 +337,7 @@ mod tests {
             Step::Read,
             Step::Idle,
             Step::RevealSent,
-            Step::AwaitPosts,
+            Step::AwaitPosts(None),
         ] {
             let mut previous = true;
             assert!(!step.needs_home(&mut previous, "unmounted", false, true));
@@ -352,6 +373,30 @@ mod tests {
     }
 
     #[test]
+    fn a_reveal_needs_an_unseen_head_even_after_the_button_disappears() {
+        let original = home("reader", Some("For you"));
+        let known = zitter_api::account::parse_snapshot(&original).unwrap();
+        let read = |step: &mut Step, raw: &str| step.observe(raw, &known.posts, &known.account);
+        assert!(read(&mut Step::RevealSent, "mismatch").is_err());
+        let mut step = Step::RevealSent;
+        assert!(read(&mut step, "revealed").unwrap().is_none());
+        let mut page: serde_json::Value = serde_json::from_str(&original).unwrap();
+        let mut next = page["posts"][0].clone();
+        next["id"] = "73".into();
+        page["posts"].as_array_mut().unwrap().push(next);
+        // A late row below the previous first post is not a refresh.
+        for raw in ["null", &original, &page.to_string()] {
+            assert!(read(&mut step, raw).unwrap().is_none());
+            assert!(matches!(step, Step::AwaitPosts(_)));
+        }
+        page["posts"].as_array_mut().unwrap().reverse();
+        assert!(matches!(
+            read(&mut step, &page.to_string()).unwrap(),
+            Some(Observed::Posts(batch)) if batch.posts[0].id == "73" && batch.posts[1].id == "72"
+        ));
+    }
+
+    #[test]
     fn an_interrupted_switch_can_only_resume_a_read() {
         let now = Instant::now();
         let mut check = Check {
@@ -370,6 +415,26 @@ mod tests {
         assert!(tx.send(Ok("waiting".to_owned())).is_err());
         assert!(check.pause());
         assert!(matches!(check.step, Step::AwaitTab(Tab::ForYou)));
+    }
+
+    #[test]
+    fn paged_home_only_accepts_an_explicit_offer_and_never_reads_an_older_prefix() {
+        let probe = || Step::ProbeButton(Tab::ForYou, "probe".into());
+        for raw in [
+            "none",
+            "mismatch",
+            "waiting",
+            &home("reader", Some("For you")),
+        ] {
+            assert!(matches!(
+                probe().observe(raw, &[], &owner()).unwrap(),
+                Some(Observed::Skipped)
+            ));
+        }
+        assert!(matches!(
+            probe().observe("available:35", &[], &owner()).unwrap(),
+            Some(Observed::Signal(Tab::ForYou, 35))
+        ));
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! Advance one backing viewport on a user's scroll at the end of a native
-//! feed. Do not run a background pagination loop. The main reading position
+//! Advance the backing viewport on a user's scroll near the end of a native
+//! feed. A confirmed Home overlap gets one recovery step, never a loop.
+//! The main reading position
 //! survives visits to a post, search, a profile, and the notification list.
 use super::*;
 use reply_paging::{Continuation, Sample, Step};
@@ -27,15 +28,25 @@ pub(super) struct Pager {
 struct ScrollGesture {
     last: Option<Instant>,
     used: bool,
+    added: bool,
 }
 
 impl ScrollGesture {
+    // A continuous trackpad gesture may cross several screens. Only
+    // rearm it when a successful append moved the footer out of reach.
+    fn home_appended(&mut self) {
+        self.added = true;
+    }
+
     fn reaches_end(&mut self, now: Instant, delta: f32, near: bool, enabled: bool) -> bool {
         if delta > 0.
             || self
                 .last
                 .is_some_and(|last| now.duration_since(last) >= Duration::from_millis(300))
         {
+            *self = Self::default();
+        }
+        if self.added && !near && enabled {
             *self = Self::default();
         }
         if delta < 0. {
@@ -50,6 +61,39 @@ impl ScrollGesture {
     }
 }
 
+fn feed_scroll(ui: &Ui, page_keys: bool) -> (f32, bool) {
+    let clip = ui.clip_rect();
+    if page_keys {
+        for (key, sign) in [(Key::PageDown, -1.), (Key::PageUp, 1.)] {
+            if App::fresh_feed_key(ui.ctx(), key) {
+                let dy = sign * clip.height().max(0.) * 0.85;
+                ui.scroll_with_delta(vec2(0., dy));
+                return (dy, true);
+            }
+        }
+    }
+    ui.input(|i| {
+        let over = i.focused
+            && i.viewport().minimized != Some(true)
+            && i.pointer.hover_pos().is_some_and(|p| clip.contains(p));
+        (if over { i.raw_scroll_delta.y } else { 0. }, over)
+    })
+}
+
+fn in_load_range(home: bool, retry: bool, remaining: f32, height: f32) -> bool {
+    if retry && !home {
+        return false;
+    }
+    // Start while the last screen is still readable. After a timeout
+    // require a fresh gesture close to the footer, with no timer retries.
+    let lead = if home && !retry {
+        height.clamp(240., 960.)
+    } else {
+        140.
+    };
+    remaining <= lead
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Opening(Opening),
@@ -60,16 +104,49 @@ enum Stage {
     // A slow previous load may have filled the current viewport already.
     Probe,
     Scrolled,
+    HomeOverlap,
+    HomeRecovery,
     // Only the callback for an explicit, verified thread scroll.
     Advancing,
 }
 
+impl Stage {
+    // Called only after rejecting new rows. A recently refreshed Home can
+    // contain several screens of previously imported posts. Require two
+    // settled reads on the same verified timeline before advancing again.
+    fn should_advance(&mut self, saw_rows: bool, known_home: bool) -> bool {
+        match *self {
+            Self::Probe if saw_rows => *self = Self::Scrolled,
+            Self::Scrolled if known_home => {
+                *self = Self::HomeOverlap;
+                return false;
+            }
+            Self::HomeOverlap if known_home => *self = Self::HomeRecovery,
+            Self::HomeOverlap => {
+                *self = Self::Scrolled;
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+enum AfterPage {
+    Stay,
+    Advance(String),
+    Report,
+}
+
 struct Read {
+    // Hold the larger viewport only until this read completes or is cancelled.
+    batch: Option<webkit::HomeBatchFrame>,
+    waited_for_portraits: bool,
     target: Pane,
     position: View,
     // Only an explicit J press on the last visible Home row can move
     // selection to an incoming row. This expires with the page request.
-    advance_from: Option<String>,
+    after: AfterPage,
     stage: Stage,
     sample: Instant,
     deadline: Instant,
@@ -107,9 +184,11 @@ fn reply_sample(posts: &[Post], parents: &[Post], page: &zitter_api::account::Sn
 impl Read {
     fn replies(id: String, expected: bool, now: Instant) -> Self {
         Self {
+            batch: None,
+            waited_for_portraits: false,
             target: Pane::Thread { id, append: true },
             position: View::Thread,
-            advance_from: None,
+            after: AfterPage::Stay,
             stage: if expected {
                 Stage::Replies(4)
             } else {
@@ -121,6 +200,31 @@ impl Read {
             continuation: None,
             exposure: Some(Exposure::mounted_post()),
         }
+    }
+
+    // A Home article can be mounted before its portrait. Give a new
+    // byline one paint in the expanded viewport, without scrolling again,
+    // renewing the timeout, or polling indefinitely for a missing picture.
+    fn wait_for_portraits(&mut self, now: Instant, loaded: &[Post], rows: &[Post]) -> bool {
+        if self.waited_for_portraits
+            || now + Duration::from_secs(1) >= self.deadline
+            || !rows
+                .iter()
+                .any(|p| p.author.avatar.is_none() && !loaded.iter().any(|old| old.id == p.id))
+        {
+            return false;
+        }
+        self.waited_for_portraits = true;
+        // A sliver of the final article can be visible before its byline
+        // enters the frame. Give it room during the same paint wait.
+        if rows.last().is_some_and(|row| {
+            row.author.avatar.is_none() && !loaded.iter().any(|old| old.id == row.id)
+        }) && let Some(batch) = self.batch.as_mut()
+        {
+            batch.widen_sample();
+        }
+        self.sample = now + Duration::from_millis(350);
+        true
     }
 
     fn waiting(&self) -> bool {
@@ -148,7 +252,7 @@ impl Read {
             }
             return true;
         }
-        if returning && matches!(self.stage, Stage::CheckEmpty | Stage::Replies(_)) {
+        if returning && !matches!(self.stage, Stage::Opening(_)) {
             self.sample = self.sample.max(now + Duration::from_millis(500));
         }
         false
@@ -229,8 +333,12 @@ impl Pager {
             .is_some_and(|job| matches!(job.target, Pane::Thread { .. }))
     }
 
+    pub(super) fn home_at_top(&self) -> bool {
+        !self.home_paged
+    }
+
     pub(super) fn can_replace_home(&self) -> bool {
-        self.active.is_none() && !self.home_paged
+        self.active.is_none() && self.home_at_top()
     }
 
     pub(super) fn replace_timeline(
@@ -239,6 +347,7 @@ impl Pager {
         fresh: Option<Surface>,
     ) {
         self.active = None;
+        self.scroll = ScrollGesture::default();
         self.home_paged = false;
         self.retry = false;
         if let Some(web) = fresh {
@@ -289,7 +398,8 @@ impl Pager {
 
 impl App {
     fn settled_on_home(&self) -> bool {
-        self.view == View::Timeline
+        // A smart feed filters the same Home document locally.
+        matches!(self.view, View::Timeline | View::Feed(_))
             && self.source == Source::Home
             && self.desk == Desk::Feed
             && self.x.pane.is_none()
@@ -327,14 +437,48 @@ impl App {
         let (Some(home), Some(primary)) = (&self.x.pages.home, &self.x.surface) else {
             return;
         };
-        if self.settled_on_home()
-            && !home.loading()
-            && home.path().as_deref() == Some("/home")
-            && !primary
+        if self.settled_on_home() && !home.loading() && home.path().as_deref() == Some("/home") {
+            if primary
                 .path()
                 .is_some_and(|path| self.cached_feed_uses(&path))
-        {
+            {
+                primary.park_reader();
+                return;
+            }
             self.x.surface = self.x.pages.home.take();
+            // Opening a thread immediately can interrupt the delayed
+            // first paint check. Give the restored document one chance to
+            // finish its header and first batch, without reloading it.
+            if self.view == View::Timeline
+                && !self.x.pages.home_paged
+                && (self.x.home_tab.is_none() || self.posts.len() <= 3)
+            {
+                self.schedule_pictures("/home".into(), true);
+            }
+        }
+    }
+
+    pub(super) fn home_paging(&self) -> bool {
+        self.x.pages.active.is_some()
+    }
+
+    pub(super) fn home_retry(&self) -> bool {
+        self.x.pages.retry
+    }
+
+    pub(super) fn load_older_from_header(&mut self) {
+        if self.can_switch_home()
+            && self.next.is_some()
+            && self.job.is_none()
+            && !self.home_paging()
+            && self.x.updates.new_count().is_none()
+            && !Popup::is_any_open(&self.ctx)
+        {
+            self.next_posts();
+            if let Some(job) = self.x.pages.active.as_mut() {
+                job.after = AfterPage::Report;
+                self.checkpoint("Z button requested older Home posts");
+            }
         }
     }
 
@@ -457,7 +601,7 @@ impl App {
         }
         self.next_posts();
         if let Some(job) = self.x.pages.active.as_mut() {
-            job.advance_from = Some(anchor);
+            job.after = AfterPage::Advance(anchor);
             self.checkpoint("Keyboard requested older Home posts");
         }
     }
@@ -505,22 +649,50 @@ impl App {
             self.x.pages.retry = true;
             return;
         };
+        let waking = web.home_parked();
         web.stage();
+        // Match the size used by Show posts. In the resting viewport the
+        // entire first page-down can fall inside the already loaded batch.
+        let batch = if matches!(
+            target,
+            Pane::Feed {
+                source: Source::Home,
+                ..
+            }
+        ) {
+            if self.x.pages.home_paged && !self.x.pages.retry {
+                web.expand_home_page()
+            } else {
+                web.expand_home_batch()
+            }
+        } else {
+            None
+        };
         let now = Instant::now();
         let continuation = (self.view == View::Thread).then(|| Continuation::new(now));
         self.x.pages.retry = false;
         self.x.pages.active = Some(Read {
             target,
             position: self.view,
-            advance_from: None,
+            after: AfterPage::Stay,
             stage: Stage::Probe,
-            sample: now,
+            // Give a hidden virtualized list one paint before the probe.
+            sample: if batch.is_some() {
+                now + Duration::from_millis(360)
+            } else if waking {
+                now + Duration::from_millis(150)
+            } else {
+                now
+            },
             deadline: continuation
                 .as_ref()
                 .map_or(now + Duration::from_secs(6), Continuation::deadline),
             response: None,
+            batch,
+            waited_for_portraits: false,
             continuation,
-            exposure: None,
+            exposure: (self.view == View::Timeline && self.source == Source::Home)
+                .then(|| Exposure::new(now)),
         });
         self.ctx.request_repaint();
     }
@@ -541,7 +713,17 @@ impl App {
         let foreground = self.dialog == Dialog::None
             && ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
         if let Some(exposure) = &job.exposure {
-            let Some(web) = &self.x.surface else { return };
+            // Home may live in the retained reader. Never sample or page
+            // it while the window is covered. X can keep text mounted
+            // while dropping the painted photos and profile pictures.
+            let home = job.position == View::Timeline;
+            let Some(web) = (if home {
+                self.page_source(&job.target)
+            } else {
+                self.x.surface.as_ref()
+            }) else {
+                return;
+            };
             let visible = foreground
                 && (web.window_visible()
                     || matches!(job.stage, Stage::Opening(open) if open.initial_read(job.response.is_some())))
@@ -552,8 +734,8 @@ impl App {
                 return;
             }
             if job.defer(now, visible) {
-                // Focus or a view change wakes a mounted-post read.
-                if matches!(job.stage, Stage::Opening(_)) {
+                // A window can be uncovered without a focus event.
+                if home || matches!(job.stage, Stage::Opening(_)) {
                     ctx.request_repaint_after(Duration::from_secs(1));
                 }
                 self.x.pages.active = Some(job);
@@ -567,6 +749,9 @@ impl App {
             return;
         }
         if now >= job.deadline {
+            if self.check_session && job.batch.is_some() {
+                eprintln!("Zitter check | Home paging timed out at {:?}", job.stage);
+            }
             self.x.pages.retry = !job.waiting();
             self.checkpoint(if job.waiting() {
                 "Native conversation stopped waiting for replies"
@@ -592,8 +777,23 @@ impl App {
                         return;
                     }
                     job.sample = now + Duration::from_millis(440);
-                    if let Ok(Ok(raw)) = value
-                        && let Ok(mut snapshot) = parse_snapshot(&raw)
+                    let parsed = value
+                        .ok()
+                        .and_then(Result::ok)
+                        .and_then(|raw| parse_snapshot(&raw).ok());
+                    if self.check_session && job.batch.is_some() {
+                        match &parsed {
+                            None => self.checkpoint("Home sample unavailable"),
+                            Some(s) if s.home_tab.is_none() => {
+                                self.checkpoint("Home tab not mounted")
+                            }
+                            Some(s) if s.posts.is_empty() => {
+                                self.checkpoint("Home sample has no readable rows")
+                            }
+                            _ => (),
+                        }
+                    }
+                    if let Some(mut snapshot) = parsed
                         && web.path().as_deref() == Some(snapshot.path.as_str())
                         && !web.loading()
                     {
@@ -635,6 +835,17 @@ impl App {
                             if !queued.is_empty() {
                                 snapshot.retain_home_posts(|row| !queued.contains(row.id.as_str()));
                             }
+                            // The next scroll can move the byline offscreen
+                            // before the delayed picture check gets to run.
+                            for row in &snapshot.posts {
+                                if let Some(old) = self.posts.iter_mut().find(|p| p.id == row.id) {
+                                    account::fill_portraits(old, row);
+                                }
+                            }
+                            if job.wait_for_portraits(now, &self.posts, &snapshot.posts) {
+                                self.schedule_page(ctx, job, now);
+                                return;
+                            }
                         }
                         if snapshot
                             .posts
@@ -642,22 +853,61 @@ impl App {
                             .any(|p| !self.posts.iter().any(|old| old.id == p.id))
                         {
                             let waiting = job.waiting();
+                            let home = snapshot.path == "/home";
+                            let before = self.posts.len();
                             match self.import_page(job.target, snapshot, false) {
                                 Ok(()) if waiting => {
                                     self.checkpoint("Native post received late replies");
                                     self.inspect_reply_control();
                                 }
                                 Ok(()) => {
+                                    if home {
+                                        self.x.pages.scroll.home_appended();
+                                        if self.check_session {
+                                            self.report_home_avatars();
+                                            eprintln!(
+                                                "Zitter check | Home paging {:?} added {} rows, total {}",
+                                                job.stage,
+                                                self.posts.len().saturating_sub(before),
+                                                self.posts.len()
+                                            );
+                                        }
+                                    }
                                     self.checkpoint("Older posts added to native timeline");
-                                    if let Some(anchor) = job.advance_from {
-                                        self.finish_home_selection(&anchor);
+                                    match job.after {
+                                        AfterPage::Advance(anchor) => {
+                                            self.finish_home_selection(&anchor)
+                                        }
+                                        AfterPage::Report => self.notify("Older posts added below"),
+                                        AfterPage::Stay => (),
                                     }
                                 }
                                 Err(error) => self.error = Some(error),
                             }
                             return;
                         }
-                        if job.stage == Stage::Probe && saw_rows {
+                        let known_home = snapshot.path == "/home"
+                            && snapshot.home_tab.is_some()
+                            && !snapshot.posts.is_empty()
+                            && snapshot.posts.iter().all(|row| {
+                                self.posts
+                                    .iter()
+                                    .any(|post| conversation::same_post(post, row))
+                            });
+                        // A gap in a virtualized feed may have no readable
+                        // card. Only the user's initial gesture can cross
+                        // it, after a full reflow and positive owner + tab
+                        // checks. Never treat an empty page as an overlap.
+                        let gap = job.stage == Stage::Probe
+                            && !saw_rows
+                            && snapshot.path == "/home"
+                            && self.x.pages.home_paged
+                            && job
+                                .batch
+                                .as_ref()
+                                .is_some_and(webkit::HomeBatchFrame::restored)
+                            && self.x.matches_home_tab(snapshot.home_tab.as_deref());
+                        if job.stage.should_advance(saw_rows || gap, known_home) {
                             if !self
                                 .page_source(&job.target)
                                 .is_some_and(Surface::page_down)
@@ -665,10 +915,19 @@ impl App {
                                 self.x.pages.retry = true;
                                 return;
                             }
-                            job.stage = Stage::Scrolled;
-                            job.sample = now + Duration::from_millis(480);
-                            job.deadline = now + Duration::from_secs(6);
+                            job.sample = now
+                                + Duration::from_millis(if snapshot.path == "/home" {
+                                    600
+                                } else {
+                                    480
+                                });
+                            if job.stage == Stage::Scrolled {
+                                job.deadline = now + Duration::from_secs(6);
+                            } else {
+                                self.checkpoint("Home paging crossed a verified overlap");
+                            }
                             if snapshot.path == "/home" {
+                                self.x.updates.reader_scrolled();
                                 self.x.pages.home_paged = true;
                             }
                         }
@@ -703,6 +962,31 @@ impl App {
                 }
             }
         } else if job.sample <= now && !web.loading() {
+            // Retry the layout once on a stalled read. No navigation,
+            // extra scroll, or extension of the existing deadline.
+            let remaining = job.deadline.saturating_duration_since(now);
+            if remaining <= Duration::from_secs(2)
+                && job
+                    .batch
+                    .as_mut()
+                    .is_some_and(webkit::HomeBatchFrame::restore_sample)
+            {
+                self.checkpoint("Home restored its normal size for a stalled read");
+                job.sample = now + Duration::from_millis(360);
+                self.schedule_page(ctx, job, now);
+                return;
+            }
+            if remaining <= Duration::from_secs(4)
+                && job
+                    .batch
+                    .as_mut()
+                    .is_some_and(webkit::HomeBatchFrame::widen_sample)
+            {
+                self.checkpoint("Home expanded a stalled page in place");
+                job.sample = now + Duration::from_millis(360);
+                self.schedule_page(ctx, job, now);
+                return;
+            }
             let (tx, rx) = mpsc::sync_channel(1);
             job.response = Some(rx);
             let repaint = ctx.clone();
@@ -819,32 +1103,45 @@ impl App {
         }
     }
 
-    pub(super) fn paging_footer(&mut self, ui: &mut Ui, area: Rect) {
-        let (delta, over) = ui.input(|i| {
-            (
-                i.raw_scroll_delta.y,
-                i.focused
-                    && i.viewport().minimized != Some(true)
-                    && i.pointer
-                        .hover_pos()
-                        .is_some_and(|p| ui.clip_rect().contains(p)),
-            )
-        });
-        let at_end = area.top() <= ui.clip_rect().bottom() + 140.;
+    pub(super) fn paging_footer(&mut self, ui: &mut Ui, area: Rect, older_visible: bool) {
+        let home = self.view == View::Timeline && self.source == Source::Home;
+        let page_keys = home
+            && self.dialog == Dialog::None
+            && !ui.ctx().wants_keyboard_input()
+            && !Popup::is_any_open(ui.ctx())
+            && !self.search_active;
+        let (delta, over) = feed_scroll(ui, page_keys);
+        let at_end = in_load_range(
+            home,
+            self.x.pages.retry,
+            area.top() - ui.clip_rect().bottom()
+                + if home {
+                    delta.clamp(-ui.clip_rect().height().max(0.), 0.)
+                } else {
+                    0.
+                },
+            ui.clip_rect().height(),
+        );
         let busy = self.x.pages.active.is_some() || self.x.updates.refreshing();
         let enabled = over
             && !busy
-            && !self.x.pages.retry
             && self.dialog == Dialog::None
             && self.query.is_empty()
             && self.can_interact()
-            && !self.heart_in_flight();
-        let fresh_scroll = self.x.pages.scroll.reaches_end(
-            Instant::now(),
-            if over { delta } else { 0. },
-            at_end,
-            enabled,
-        );
+            && !self.heart_in_flight()
+            && !self.sharing_in_flight()
+            && !self.follow_in_flight()
+            && !Popup::is_any_open(ui.ctx());
+        let fresh_scroll = self
+            .x
+            .pages
+            .scroll
+            .reaches_end(Instant::now(), delta, at_end, enabled);
+        // A short Home batch can show both ends at once. Keep wheel paging
+        // active, but let the composer own the button and the spinner.
+        if older_visible && busy {
+            return;
+        }
         if busy && self.view == View::Thread {
             if self
                 .x
@@ -891,7 +1188,7 @@ impl App {
             return;
         }
         let mut button = Rect::from_center_size(area.center(), vec2(182., 38.));
-        if !at_end {
+        if !at_end && !ui.is_rect_visible(area) {
             return;
         }
         let Some(target) = self.page_target() else {
@@ -955,8 +1252,17 @@ impl App {
         } else {
             "Load older posts"
         };
-        if fresh_scroll || pill(ui, button, caption, false) {
+        if fresh_scroll || (!older_visible && pill(ui, button, caption, false)) {
             self.next_posts();
+            if home && fresh_scroll && self.home_paging() {
+                self.checkpoint(
+                    if page_keys && Self::fresh_feed_key(ui.ctx(), Key::PageDown) {
+                        "Page Down requested older Home posts"
+                    } else {
+                        "Scroll requested older Home posts"
+                    },
+                );
+            }
         }
     }
 }
@@ -972,6 +1278,39 @@ mod tests {
             "posts":[{"id":id,"text":"Visible body","author":{"handle":"artist","name":"Artist"},
             "created_at":"2026-02-19T11:00:00Z","replies":replies}]
         }).to_string()).unwrap()
+    }
+
+    #[test]
+    fn one_portrait_wait_never_extends_or_advances_the_page() {
+        let now = Instant::now();
+        let mut job = Read::replies("42".into(), true, now);
+        job.stage = Stage::Scrolled;
+        let rows = post_sample("42", 0, false).posts;
+        let deadline = job.deadline;
+        assert!(!job.wait_for_portraits(now, &rows, &rows));
+        assert!(!job.wait_for_portraits(deadline, &[], &rows));
+        assert!(job.wait_for_portraits(now, &[], &rows));
+        assert!(!job.wait_for_portraits(job.sample, &[], &rows));
+        assert_eq!(job.stage, Stage::Scrolled);
+        assert_eq!(job.deadline, deadline);
+    }
+
+    #[test]
+    fn probing_does_not_invalidate_the_home_update_signal() {
+        let mut pages = Pager::default();
+        let mut read = Read::replies("88".into(), false, Instant::now());
+        read.stage = Stage::Probe;
+        read.target = Pane::Feed {
+            source: Source::Home,
+            append: true,
+        };
+        read.position = View::Timeline;
+        pages.active = Some(read);
+        assert!(pages.home_at_top() && !pages.can_replace_home());
+        pages.cancel();
+        assert!(pages.home_at_top() && pages.can_replace_home());
+        pages.home_paged = true;
+        assert!(!pages.home_at_top() && !pages.can_replace_home());
     }
 
     #[test]
@@ -1003,6 +1342,11 @@ mod tests {
         assert!(!app.cached_feed_uses("/artist/status/88"));
         assert!(app.browser_requests.is_empty());
 
+        app.view = View::Feed(0);
+        assert!(app.settled_on_home());
+        app.source = Source::Profile;
+        assert!(!app.settled_on_home());
+        app.source = Source::Home;
         app.x.pane = Some(Pane::CheckAccount);
         assert!(!app.settled_on_home());
         app.x.pane = None;
@@ -1103,6 +1447,99 @@ mod tests {
     }
 
     #[test]
+    fn overlap_recovery_is_bounded_to_one_step_on_confirmed_home_rows() {
+        let mut stage = Stage::Probe;
+        assert!(!stage.should_advance(false, false));
+        assert!(stage.should_advance(true, true));
+        assert!(!stage.should_advance(true, true));
+        assert!(!stage.should_advance(false, false));
+        assert!(!stage.should_advance(true, true));
+        assert!(stage.should_advance(true, true));
+        assert_eq!(stage, Stage::HomeRecovery);
+        for _ in 0..12 {
+            assert!(!stage.should_advance(true, true));
+        }
+        let mut other = Stage::Probe;
+        assert!(other.should_advance(true, false));
+        for _ in 0..12 {
+            assert!(!other.should_advance(true, false));
+        }
+    }
+
+    #[test]
+    fn wheel_input_only_pages_inside_the_focused_feed() {
+        let area = rect(0., 0., 600., 700.);
+        let feed = rect(180., 70., 300., 600.);
+        let sample = |pos, focused, dy| {
+            let ctx = Context::default();
+            let raw = RawInput {
+                screen_rect: Some(area),
+                focused,
+                events: vec![
+                    Event::PointerMoved(pos),
+                    Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: vec2(0., dy),
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut out = None;
+            let _ = ctx.run(raw, |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                    ui.set_clip_rect(feed);
+                    out = Some(feed_scroll(ui, true));
+                });
+            });
+            out.unwrap()
+        };
+        assert_eq!(sample(feed.center(), true, -64.), (-64., true));
+        assert_eq!(sample(feed.center(), true, 36.), (36., true));
+        assert_eq!(sample(pos2(75., 250.), true, -64.), (0., false));
+        assert_eq!(sample(feed.center(), false, -64.), (0., false));
+    }
+
+    #[test]
+    fn home_prefetch_starts_a_screen_early_and_retries_only_near_the_end() {
+        assert!(in_load_range(true, false, 650., 700.));
+        assert!(!in_load_range(true, false, 710., 700.));
+        assert!(!in_load_range(true, false, 1000., 1800.));
+        assert!(!in_load_range(true, true, 650., 700.));
+        assert!(in_load_range(true, true, 30., 700.));
+        assert!(!in_load_range(false, false, 650., 700.));
+        assert!(in_load_range(false, false, 30., 700.));
+        assert!(!in_load_range(false, true, -10., 700.));
+    }
+
+    #[test]
+    fn continuous_scrolling_can_cross_a_new_page_without_triggering_an_idle_load() {
+        let mut gesture = ScrollGesture::default();
+        let start = Instant::now();
+        assert!(gesture.reaches_end(start, -80., true, true));
+        gesture.home_appended();
+        // A tiny append still on screen cannot cause a cascade.
+        assert!(!gesture.reaches_end(start, -8., true, true));
+        assert!(!gesture.reaches_end(start, 0., false, true));
+        assert!(!gesture.reaches_end(start, 0., true, true));
+        assert!(!gesture.reaches_end(start, -40., false, true));
+        assert!(gesture.reaches_end(start, -60., true, true));
+        assert!(!gesture.reaches_end(start, -40., true, true));
+    }
+
+    #[test]
+    fn a_timeout_needs_another_scroll_and_never_retries_on_its_own() {
+        let mut gesture = ScrollGesture::default();
+        let start = Instant::now();
+        assert!(gesture.reaches_end(start, -40., true, true));
+        let after = start + Duration::from_secs(7);
+        assert!(!gesture.reaches_end(after, 0., true, true));
+        assert!(!gesture.reaches_end(after, 10., true, true));
+        assert!(gesture.reaches_end(after, -20., true, true));
+        assert!(!gesture.reaches_end(after, -20., true, true));
+    }
+
+    #[test]
     fn a_trackpad_fling_can_reach_the_footer_a_frame_late_but_cannot_chain_requests() {
         let mut gesture = ScrollGesture::default();
         let start = Instant::now();
@@ -1151,6 +1588,29 @@ mod tests {
         assert_eq!(reply_sample(&initial, &parents, &page), Sample::Empty);
         page.thread_pending = true;
         assert_eq!(reply_sample(&initial, &parents, &page), Sample::Empty);
+    }
+
+    #[test]
+    fn covered_home_discards_unpainted_rows_and_resumes_the_same_step() {
+        let start = Instant::now();
+        let mut job = Read::replies("42".into(), true, start);
+        job.position = View::Timeline;
+        job.stage = Stage::Scrolled;
+        job.exposure = Some(Exposure::new(start));
+        let (tx, rx) = mpsc::channel();
+        job.response = Some(rx);
+        let wake = start + Duration::from_secs(35);
+        assert!(job.defer(start, false));
+        assert!(tx.send(Ok("unpainted".into())).is_err());
+        assert!(!job.defer(wake, true));
+        assert_eq!(job.stage, Stage::Scrolled);
+        assert_eq!(job.sample, wake + Duration::from_millis(500));
+        assert_eq!(job.deadline, wake + Duration::from_secs(9));
+        assert!(
+            job.exposure
+                .unwrap()
+                .expired(start + Duration::from_secs(121))
+        );
     }
 
     #[test]
@@ -1366,7 +1826,7 @@ mod tests {
             };
             let _ = ctx.run(raw, |ctx| {
                 CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                    app.paging_footer(ui, area);
+                    app.paging_footer(ui, area, false);
                 });
             });
         };

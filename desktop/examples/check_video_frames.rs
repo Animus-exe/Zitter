@@ -249,6 +249,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if self.web.loading() || self.web.path().as_deref() != Some("/home") {
                 return Ok(false);
             }
+            // Simulate repeated idle updates, then resume once. Unbalanced
+            // suspensions would leave the clip blocked at Start.
+            if self.step == Install {
+                self.web.suspend_home_media(true);
+                self.web.suspend_home_media(true);
+                self.web.park_idle_home();
+            } else if self.step == Select {
+                self.web.park_idle_home();
+                self.web.stage();
+                self.web.suspend_home_media(false);
+            } else if self.step == Cleared {
+                self.web.suspend_home_media(true);
+            }
             let script = self.script()?;
             self.waiting = true;
             let received = self.received.clone();

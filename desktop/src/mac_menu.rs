@@ -405,6 +405,11 @@ impl App {
         }
         if let Some(target) = &self.menu.target {
             let access = self.menu_access(ctx);
+            if !access.web && !access.closing && !target.ivars().host_focused() {
+                for reader in self.x.surface.iter().chain(self.x.pages.home.iter()) {
+                    reader.return_staged_focus();
+                }
+            }
             target.sync(access);
             // Issue this *during* the frame so eframe repaints for its
             // delayed clipboard response. Cancel if the editor lost focus.

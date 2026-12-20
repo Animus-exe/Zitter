@@ -417,6 +417,10 @@ impl App {
                                     #[cfg(target_os = "macos")]
                                     ("J at end", "Load older posts on Home"),
                                     #[cfg(target_os = "macos")]
+                                    ("Pg↓ / Pg↑", "Scroll Home by one screen"),
+                                    #[cfg(target_os = "macos")]
+                                    ("U", "Open the selected author’s profile"),
+                                    #[cfg(target_os = "macos")]
                                     ("V", "Play or stop selected video or GIF"),
                                     ("Enter", "Open selected post"),
                                     ("B", "Bookmark the selected post"),

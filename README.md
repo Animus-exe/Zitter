@@ -4,31 +4,32 @@
 
 **Follow a conversation without losing your place.** Open a reply, visit the author’s profile, then press <kbd>Esc</kbd> to land back on the post you were reading. New posts wait until you’re ready for them.
 
-[![Download for macOS · Apple silicon](https://img.shields.io/badge/macOS-Apple_silicon-ffb49d?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-macOS-arm64.zip) [![Download for Windows · x64](https://img.shields.io/badge/Windows-x64-0078d4?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-Windows-x64.zip) [![Download for Linux · x64](https://img.shields.io/badge/Linux-x64-f3b319?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-Linux-x64.tar.gz) [![Download for Linux · ARM64](https://img.shields.io/badge/Linux-ARM64-f3b319?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-Linux-arm64.tar.gz)
+[![Download for macOS · Apple silicon](https://img.shields.io/badge/macOS-Apple_silicon-ffb49d?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/latest/download/Zitter-macOS-arm64.zip) [![Download for Windows · x64](https://img.shields.io/badge/Windows-x64-0078d4?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/download/v0.30.3/Zitter-Windows-x64.zip) [![Download for Linux · x64](https://img.shields.io/badge/Linux-x64-f3b319?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/download/v0.30.3/Zitter-Linux-x64.tar.gz) [![Download for Linux · ARM64](https://img.shields.io/badge/Linux-ARM64-f3b319?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Animus-exe/Zitter/releases/download/v0.30.3/Zitter-Linux-arm64.tar.gz)
 
 [Install](#install) · [Keyboard tour](#a-keyboard-tour) · [Gallery](#more-of-the-app) · [Build from source](#build-and-run) · [API guide](unofficial-api/README.md) · [Release notes](https://github.com/Animus-exe/Zitter/releases/latest)
 
 **A native X desktop experience.** Zitter is built for your signed-in X account. The current signed-in experience runs on macOS. Windows and Linux have a public reader while native account access is in development.
 
-### Signed in and reading X
+[![Zitter’s dark Home timeline with fictional posts](docs/dark.png)](docs/dark.png)
 
-[![Zitter open to a live X conversation, signed in on macOS](docs/live-post.jpg)](docs/live-post.jpg)
+## What’s new in 0.30.4
 
-*Signed in on macOS, reading a public conversation in Zitter. X accounts and posts in these screenshots belong to their owners.*
+**Keep reading while new posts arrive.** On Mac, turn on **Settings → Check for new posts on Home**. When new posts are waiting, the **Z** pulses and **Show posts** stays within reach as you scroll. Select it when you’re ready to catch up. Your draft stays put.
 
-[![A signed-in X Home timeline in Zitter](docs/live-home.jpg)](docs/live-home.jpg)
+- **Read further down Home.** Zitter starts loading older posts about a screen before the end. If X sends repeated posts or a blank section, Zitter checks again before offering **Retry older posts**.
+- **Get to a profile faster.** Select a post and press **U**, click the author’s name or choose someone under **Who to follow**. With Follow enabled in Settings, the button changes to **Following** once X confirms.
+- **See fewer missing profile pictures.** Zitter loads nearby pictures ahead of time and can fill in late arrivals, even when part of a tall post has scrolled offscreen.
+- **Use less memory on Home.** A smaller background WebKit view keeps the same page layout. Zitter releases cached images between batches and pauses background playback when the player is idle.
 
-[![Signed-in X conversation in Zitter focus mode](docs/live-focus.jpg)](docs/live-focus.jpg) [![Zitter command palette on a signed-in X conversation](docs/live-commands.jpg)](docs/live-commands.jpg)
-
-[See the offline demo gallery](#offline-demo-and-gallery) for fictional accounts.
+[How Home works](docs/connecting-x.md#catch-up-on-new-posts) · [Memory management](docs/engineering.md#what-a-signed-in-session-costs)
 
 ## Install
 
-**Zitter 0.30.3 · macOS build 76.** Open your live X timeline, follow a conversation, browse a profile and return to the post you were reading. Replies can be sent from either Mac editor with one click when you enable reply access. Check the original post and your text before pressing **Reply**. [Read about drafts and replies](docs/connecting-x.md#publish-a-text-post-or-reply).
+**macOS 0.30.4 · build 100** is available for Apple silicon. The Windows and Linux buttons above download the **0.30.3** public reader. [Previous release and checksums](https://github.com/Animus-exe/Zitter/releases/tag/v0.30.3).
 
 | Platform | Get started | What’s available |
 | --- | --- | --- |
-| **macOS 11+** · Apple silicon | Unzip and move `Zitter.app` to Applications. Build 76 has an ad hoc signature and lacks Apple notarization. macOS may block it. | Signed-in Home, profiles, conversations, video, alerts and independently granted account actions. Public reader and offline demo also included. |
+| **macOS 11+** · Apple silicon | Unzip and move `Zitter.app` to Applications. Build 100 has an ad hoc signature and lacks Apple notarization. macOS may block it. | Signed-in Home, profiles, conversations, video, alerts and independently granted account actions. Public reader and offline demo also included. |
 | **Windows** · x64 | Extract the ZIP and run `Zitter.exe`. The executable is unsigned. | Offline demo, public reader and local tools. |
 | **Linux** · x64 or ARM64 | Extract the archive, open the extracted folder and run `./zitter`. Use a graphical desktop with OpenGL and X11 or Wayland. | Offline demo, public reader and local tools. |
 
@@ -56,6 +57,8 @@ On Mac, connect an account to use the signed-in experience. On Windows and Linux
 | **⌘F** or **/** in Notifications | Search names, handles and text in the current tab |
 | **⌘F** in Chat | Search inbox names or the current conversation locally |
 | **J** / **K** | Select the next or previous post or notification |
+| **Page Down** / **Page Up** | Scroll Home on Mac. On compact keyboards use **Fn + ↓** / **Fn + ↑**. |
+| **U** | Open the selected post’s author profile on Mac |
 | **Enter** / **B** | Open the selection or bookmark the selected post |
 | **/** | Search the current view |
 | **R** | Refresh the timeline or notifications |
@@ -70,9 +73,9 @@ Use **Ctrl** in place of **⌘** on Windows and Linux. Account features require 
 
 ## Offline demo and gallery
 
-The offline demo is a way to explore Zitter without an account. It is separate from the signed-in Mac experience shown above. Its accounts and posts are fictional.
+The offline demo is a way to explore Zitter without an account. The screenshots in this guide use fictional accounts and posts.
 
-[![Fictional sample timeline in the light theme](docs/home.png)](docs/home.png) [![Fictional sample timeline in the dark theme](docs/dark.png)](docs/dark.png)
+[![Fictional sample timeline in the light theme](docs/home.png)](docs/home.png)
 
 ## More of the app
 
@@ -105,30 +108,13 @@ Zitter’s app bundle was about **1/38 the size** of the official Discord app. M
 | Highest memory sample | 833.9 MiB | 1,048.0 MiB |
 | Average CPU (% of one core) | 1.52% | 6.01% |
 
-I tested a local build of Zitter on an M5 Mac with 16 GB of memory running macOS 27.0.1. Build 79 was **6.85 MiB** zipped. The [installation instructions](#install) cover build 76. Installed size counts the files in each running app bundle. Discord bundles Electron. Zitter uses the Mac’s copy of WebKit.
-
-I opened posts, played a video and loaded two more pages on my signed-in timeline. Then I left Zitter on Home and Discord in the background. I sampled both apps together once a second for three one-minute runs, including Zitter’s four WebKit helpers and Discord’s six helpers.
-
-<details>
-<summary>See all three runs</summary>
-
-| Run | Zitter median memory | Discord median memory | Zitter CPU | Discord CPU |
-| --- | ---: | ---: | ---: | ---: |
-| 1 | 646.4 MiB | 632.5 MiB | 2.315% | 3.897% |
-| 2 | 645.2 MiB | 662.3 MiB | 1.965% | 12.753% |
-| 3 | 646.1 MiB | 646.9 MiB | 0.266% | 1.382% |
-
-The summary uses the median of the three memory medians, the highest sample across all runs, and total CPU time divided by elapsed time. Discord’s second run raised its CPU average. Both apps were left untouched during sampling. Active browsing, playback and background work can change the results. [How memory and CPU are measured](docs/engineering.md#repeat-the-idle-measurement).
-
-</details>
+These previously published figures describe build 79. Memory varies with media, scrolling and background activity. [Measure both apps on your Mac](docs/engineering.md#repeat-the-idle-measurement).
 
 ## A note to X
 
 I built Zitter because X makes it possible to share something you’re working on and hear directly from the people you hope to work with. That same openness helps technology improve. Someone posts a benchmark, another person points out a flaw, and a developer can fix it where everyone can see.
 
-Zitter is my take on an X desktop app. Follow a project in a smart feed, hide the sidebars to read a long discussion and open a profile without losing your place. I’d love to work with the X team on an official desktop client. If you’re on the X team, [let’s talk](https://x.com/itsvurzum). I’m also open to using the official X API.
-
-— [@itsvurzum](https://x.com/itsvurzum)
+Zitter is my take on an X desktop app. Follow a project in a smart feed, hide the sidebars to read a long discussion and open a profile without losing your place. I’d love to work with the X team on an official desktop client. I’m also open to using the official X API.
 
 ## Under the hood
 

@@ -24,34 +24,51 @@ const readProfile = (column, requested, controlOnly = false) => {
   const titles = all('[data-testid="UserName"]');
   if (titles.length > 1) return 'conflict';
   let title = titles[0];
+  let identityLine;
   const tag = '@' + target;
   const lines = el => richText(el, 256).split(/\n+/).map(s => s.trim()).filter(Boolean);
   if (!title) {
     // In the layout without testing attributes require both profile-specific
     // relationship links and the literal handle on its own line above them.
     if (!following || !followers) return null;
-    const handles = all('span,div[dir]').filter(el => !el.closest('a,button,[role="button"],[data-testid="UserDescription"]') &&
-      label(el).toLowerCase() === tag && after(el, following) && after(el, followers));
+    // In the current layout the heading, handle and counts can be siblings.
+    // Do not treat the whole column (including the bio) as the identity.
+    const heading = only(all('h1,[role="heading"][aria-level="1"]').filter(el =>
+      after(el, following) && after(el, followers) && !el.closest('a,nav,button,[role="button"]')));
+    // A linked mention can be the only text inside a bio wrapper. Neither
+    // the link nor its wrapper is the profile's standalone account line.
+    const interactive = 'a,[role="link"],button,[role="button"]';
+    const handles = Array.from(column.querySelectorAll('span,div,bdi')).filter(el =>
+      (!heading || (after(heading, el) && !heading.contains(el))) &&
+      after(el, following) && after(el, followers) &&
+      !el.closest(interactive + ',[data-testid="UserDescription"]') && !el.querySelector(interactive) &&
+      /^@[a-z0-9_]{1,15}$/i.test(label(el)) && shown(el));
     const leaf = only(handles.filter(el => !handles.some(c => c !== el && el.contains(c))));
-    if (!leaf) return null;
-    for (let el = leaf.parentElement; el && el !== column; el = el.parentElement) {
-      if (el.contains(following) || el.contains(followers)) break;
-      if (lines(el).length > 1) {
-        title = el;
-        break;
+    if (!leaf || label(leaf).toLowerCase() !== tag) return null;
+    if (heading) {
+      title = heading;
+      identityLine = leaf;
+    } else {
+      for (let el = leaf.parentElement; el && el !== column; el = el.parentElement) {
+        if (el.contains(following) || el.contains(followers)) break;
+        if (lines(el).length > 1) {
+          title = el;
+          break;
+        }
       }
     }
     if (!title) return null;
   }
-  const names = lines(title);
+  const names = identityLine ? [lines(title)[0], label(identityLine)] : lines(title);
+  if (!names[0]) return null;
   // A display name can itself look like another person's handle. Only
   // the account line beneath that name identifies the viewed profile.
   const tags = names.slice(1).filter(s => /^@[a-z0-9_]{1,15}$/i.test(s));
   if (tags.length !== 1 || tags[0].toLowerCase() !== tag) return 'conflict';
   const handle = tags[0].slice(1);
   const name = names[0];
-  const follow = profileControl(column, title, target, shown);
-  if (controlOnly) return {handle, name, title, follow};
+  const follow = profileControl(column, title, target, shown, following, followers);
+  if (controlOnly) return {handle, name, title, identityLine, follow};
   const between = node => after(title, node) && (!following || after(node, following))
     && (!followers || after(node, followers));
   const info = selector => only(all(selector).filter(between));
